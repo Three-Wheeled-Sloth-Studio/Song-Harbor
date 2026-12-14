@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "id": "tws-stem-production",
+  "revision": 1,
+  "name": "TWS Stem Production",
+  "stages": [
+    {
+      "id": "inventory",
+      "capability": "inventory",
+      "approval": "automatic",
+      "enabled": true
+    },
+    {
+      "id": "reference_mix",
+      "capability": "reference_mix",
+      "approval": "automatic",
+      "enabled": true
+    },
+    {
+      "id": "restoration_research",
+      "capability": "restoration_research",
+      "approval": "automatic",
+      "enabled": true
+    },
+    {
+      "id": "deshimmer",
+      "capability": "deshimmer",
+      "approval": "automatic",
+      "enabled": true
+    },
+    {
+      "id": "integrity_check",
+      "capability": "integrity_check",
+      "approval": "automatic",
+      "enabled": true
+    },
+    {
+      "id": "channel_split",
+      "capability": "channel_split",
+      "approval": "automatic",
+      "enabled": true
+    },
+    {
+      "id": "musical_analysis",
+      "capability": "musical_analysis",
+      "approval": "automatic",
+      "enabled": true
+    },
+    {
+      "id": "production_plan",
+      "capability": "production_plan",
+      "approval": "automatic",
+      "enabled": true
+    },
+    {
+      "id": "render_master",
+      "capability": "render_master",
+      "approval": "automatic",
+      "enabled": true
+    },
+    {
+      "id": "approve_master",
+      "capability": "approve_master",
+      "approval": "manual",
+      "enabled": true
+    },
+    {
+      "id": "maestro_prepare",
+      "capability": "maestro_prepare",
+      "approval": "automatic",
+      "enabled": true
+    },
+    {
+      "id": "approve_video",
+      "capability": "approve_video",
+      "approval": "manual",
+      "enabled": true
+    },
+    {
+      "id": "maestro_render",
+      "capability": "maestro_render",
+      "approval": "automatic",
+      "enabled": true
+    },
+    {
+      "id": "video_finish",
+      "capability": "video_finish",
+      "approval": "automatic",
+      "enabled": true
+    }
+  ]
+}

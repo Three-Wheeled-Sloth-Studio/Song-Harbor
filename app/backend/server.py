@@ -147,6 +147,22 @@ def require_local_origin(request: Request) -> None:
         raise HTTPException(403, "Requests must originate from the local Song Harbor UI")
 
 
+import production_recipes
+
+@app.get("/api/production-recipes")
+def list_production_recipes():
+    return production_recipes.catalog(DATA_ROOT)
+
+@app.post("/api/production-recipes")
+async def import_production_recipe(request: Request, file: UploadFile = File(...)):
+    require_local_origin(request)
+    try:
+        return production_recipes.install(DATA_ROOT, await file.read(production_recipes.MAX_BYTES + 1))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        await file.close()
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     ffmpeg = dependencies.resolve(APP_ROOT)

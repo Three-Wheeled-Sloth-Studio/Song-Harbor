@@ -1,0 +1,2 @@
+# Deshimmer WAV validation correction
+2026-12-14: all ten imported stems failed with unknown format: 65534. Python 3.11 wave rejects WAVE_FORMAT_EXTENSIBLE. Use bounded read-only RIFF integer PCM inspection for classic and extensible headers; validate dimensions, precision, source hash and worker recipe. On reopening the failed batch, attempt recovery only for the exact legacy format error with existing candidate and recipe; otherwise retain failure for retry. No audio is adopted automatically. Regression fixtures added; Windows QA pending.

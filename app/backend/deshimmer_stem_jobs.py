@@ -10,7 +10,7 @@ import re
 import subprocess
 import threading
 import uuid
-import wave
+import pcm_wav
 from pathlib import Path
 from deshimmer_adapter import resolve_python, DeshimmerUnavailable
 
@@ -94,16 +94,7 @@ def _run(job: dict) -> None:
             raise RuntimeError("Deshimmer process failed: " + job["message"])
         if not output.is_file() or not metadata.is_file():
             raise RuntimeError("Deshimmer did not write a candidate and recipe")
-        with wave.open(str(output), "rb") as wav:
-            candidate_format = (wav.getframerate(), wav.getnchannels(), wav.getnframes())
-            if wav.getsampwidth() != 3 or wav.getnframes() < 1 or wav.getnchannels() not in (1,2):
-                raise RuntimeError("Candidate is not valid 24-bit PCM")
-        with wave.open(str(job["source"]), "rb") as wav:
-            original_format = (wav.getframerate(), wav.getnchannels(), wav.getnframes())
-        if candidate_format != original_format:
-            raise RuntimeError("Candidate sample rate, channel layout or length differs from source")
-        if _sha(job["source"]) != job["source_hash"]:
-            raise RuntimeError("Original stem changed during processing; candidate rejected")
+        validate_candidate(job["source"], output, metadata, job["source_hash"])
         with _state_lock:
             job["status"] = "ready"
             job["message"] = "Candidate ready for A/B comparison"
@@ -118,26 +109,37 @@ def _run(job: dict) -> None:
             if _active == job["id"]:
                 _active = None
 
+def validate_candidate(source, output, metadata, expected_hash):
+    original = pcm_wav.inspect(source)
+    candidate_format = pcm_wav.inspect(output)
+    if candidate_format[:3] != original[:3] or candidate_format[3:] != (24,24):
+        raise ValueError("Candidate sample rate, channel layout, length or PCM precision differs")
+    recipe = json.loads(metadata.read_text(encoding="utf-8"))
+    if (recipe.get("sample_rate"),recipe.get("channels"),recipe.get("frames")) != candidate_format[:3]:
+        raise ValueError("Candidate recipe dimensions mismatch")
+    peak = recipe.get("peak")
+    if not isinstance(peak,(int,float)) or not 0 <= peak <= 1:
+        raise ValueError("Invalid candidate peak metadata")
+    if _sha(source) != expected_hash:
+        raise ValueError("Original stem changed; regenerate candidate")
+
 def recover(root: Path, song_id: str, state: dict) -> None:
-    """Restore a completed candidate from the persisted batch record."""
+    """Restore ready candidates or the exact legacy WAV validation failure."""
     if not re.fullmatch(r"[a-f0-9]{32}", state["id"]) or not re.fullmatch(r"[a-f0-9]{12}", song_id):
         raise ValueError("Invalid candidate identifier")
     filename = state["filename"]
     if Path(filename).name != filename:
         raise ValueError("Invalid filename")
     with _state_lock:
-        if state["id"] in _jobs:
+        legacy = state["status"] == "failed" and state.get("message") == "unknown format: 65534"
+        if state["id"] in _jobs and not legacy:
             return
         source = root / "jobs" / song_id / "stems" / filename
         folder = root / "jobs" / song_id / "cleanup_candidates" / state["id"]
-        if state["status"] != "ready" or not (folder / "recipe.json").is_file() or not (folder / "candidate.wav").is_file():
+        if (state["status"] != "ready" and not legacy) or not (folder / "recipe.json").is_file() or not (folder / "candidate.wav").is_file():
             raise ValueError("Candidate files unavailable")
-        if _sha(source) != state["source_hash"]:
-            raise ValueError("Source changed; regenerate candidate")
-        with wave.open(str(source), "rb") as a, wave.open(str(folder / "candidate.wav"), "rb") as b:
-            if (a.getframerate(),a.getnchannels(),a.getnframes()) != (b.getframerate(),b.getnchannels(),b.getnframes()) or b.getsampwidth()!=3:
-                raise ValueError("Candidate format mismatch")
-        _jobs[state["id"]] = {**state,"song_id":song_id,"source":source,"folder":folder,"process":None}
+        validate_candidate(source,folder / "candidate.wav",folder / "recipe.json",state["source_hash"])
+        _jobs[state["id"]] = {**state,"status":"ready","message":"Recovered candidate ready for A/B comparison","song_id":song_id,"source":source,"folder":folder,"process":None}
 
 def status(song_id: str, candidate_id: str) -> dict:
     with _state_lock:

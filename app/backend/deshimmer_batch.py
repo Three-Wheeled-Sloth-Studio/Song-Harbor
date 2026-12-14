@@ -46,6 +46,22 @@ def get(root, song):
                 if item["status"] == "running":
                     item["status"] = "pending"
             _save(root, song, job)
+        if job["status"] == "failed" and song not in _active:
+            changed = False
+            for item in job["items"]:
+                state = item.get("job")
+                if item["status"] != "failed" or not state or state.get("message") != "unknown format: 65534":
+                    continue
+                try:
+                    worker.recover(root,song,state)
+                    item.update(status="ready",job=worker.status(song,state["id"]),error=None)
+                    changed = True
+                except (ValueError,OSError,KeyError):
+                    continue
+            if changed:
+                if all(i["status"] in ("ready","accepted") for i in job["items"]):
+                    job["status"] = "complete"
+                _save(root,song,job)
         return job
 
 def active():

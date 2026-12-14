@@ -266,6 +266,15 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
   useEffect(()=>()=>{if(renderedUrl.current)URL.revokeObjectURL(renderedUrl.current);},[]);
   useEffect(()=>()=>{audio.current?.setReferenceOriginal(false);},[]);
   const [error, setError] = useState("");
+  const [audioError,setAudioError]=useState("");
+  const [audioBudget,setAudioBudget]=useState(()=>{
+    try{const n=Number(localStorage.getItem("song-harbor:audio-budget"));return [768,1024,2048,4096].includes(n)?n:768;}catch{return 768;}
+  });
+  const [audioRetry,setAudioRetry]=useState(0);
+  function changeAudioBudget(n:number){
+    setAudioBudget(n);
+    try{localStorage.setItem("song-harbor:audio-budget",String(n));}catch{/* Storage unavailable */}
+  }
   const [channels,setChannels]=useState<ChannelSets>({});
   const [routingVersion,setRoutingVersion]=useState(0);
   const [channelBusy,setChannelBusy]=useState(false);
@@ -423,7 +432,8 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
   useEffect(()=>{
     let cancelled=false;
     const generation=++transportGeneration.current;
-    const engine=new SharedClockAudition();
+    const engine=new SharedClockAudition(audioBudget);
+    setAudioError("");
     audio.current=engine;
     setAudioReady(false);
     setAudioLoad({ready:0,total:files.length});
@@ -464,7 +474,8 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
       if(cancelled)return;
       setAudioReady(false);
       setAudioLoad(null);
-      setError(err instanceof Error?err.message:String(err));
+      setAudioError(err instanceof Error?err.message:String(err));
+      void engine.dispose();
     });
     return ()=>{
       cancelled=true;
@@ -473,7 +484,7 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
       if(audio.current===engine)audio.current=null;
       void engine.dispose();
     };
-  },[files,jobId,expectedDuration,routingVersion,trackIdentities,sourceAudioRevision]);
+  },[files,jobId,expectedDuration,routingVersion,trackIdentities,sourceAudioRevision,audioBudget,audioRetry]);
 
   useEffect(()=>{
     const levels:Record<string,{gain:number}>={};
@@ -1228,6 +1239,15 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
       <input id="song-project-name" value={title} maxLength={120} onChange={e => setTitle(e.target.value)} />
       <IconButton icon="▣" label="Save song" disabled={saving || !title.trim()} onClick={() => { void saveProject(); }}/>
     </div>
+    {audioError&&<section role="alert" className="error-message">
+      <strong>Playback unavailable</strong><p>{audioError}</p>
+      <label>Decoded audio budget <select value={audioBudget} onChange={e=>changeAudioBudget(Number(e.target.value))}>
+        {[768,1024,2048,4096].map(n=><option key={n} value={n}>{n} MiB</option>)}
+      </select></label>
+      <button type="button" onClick={()=>setAudioRetry(n=>n+1)}>Retry audio load</button>
+      <small>Higher budgets use system RAM; processing and export may need additional memory.</small>
+    </section>}
+    {error && <p role="alert" className="error-message">{error}</p>}
     <div className="production-workspace">
       <main className="production-main">
         {audioLoad&&<div className="audition-buffer-status" role="status">
@@ -1781,7 +1801,6 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
     </div>
     {dawOpen && <DawHandoff jobId={jobId} saveProject={saveProject} onClose={() => setDawOpen(false)} />}
     {notice && <p role="status" className="song-save-notice">{notice}</p>}
-    {error && <p role="alert" className="error-message">{error}</p>}
 
   </section>;
 }

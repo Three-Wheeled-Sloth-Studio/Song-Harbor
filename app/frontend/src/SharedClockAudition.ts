@@ -32,6 +32,9 @@ type Track = {source:AuditionSource;buffer:AudioBuffer;rawBuffer:AudioBuffer;gai
 type ActiveNode = AudioBufferSourceNode;
 
 export const MAX_DECODED_AUDIO_BYTES=768*1024*1024;
+export function decodedAudioBudgetMiB(value:number):number{
+  return [768,1024,2048,4096].includes(value)?value:768;
+}
 export const SAFE_EXPORT_CEILING_DBFS=-1;
 export class MixHeadroomError extends Error{
   constructor(readonly measuredPeakDbfs:number,readonly recommendedAdditionalTrimDb:number){
@@ -251,7 +254,7 @@ export class SharedClockAudition {
   private disposed=false;
   private prepared=false;
   private durationSeconds=0;
-  constructor(){
+  constructor(private readonly decodedBudgetMiB=768){
     this.context=new AudioContext();
     this.master=this.context.createGain();
     this.master.connect(this.context.destination);
@@ -318,8 +321,8 @@ export class SharedClockAudition {
         const buffer=await this.context.decodeAudioData(payload);
         if(signal.aborted||this.disposed)throw Error("Audio load cancelled");
         bytes+=buffer.length*buffer.numberOfChannels*Float32Array.BYTES_PER_ELEMENT;
-        if(bytes>MAX_DECODED_AUDIO_BYTES){
-          throw Error("This song exceeds the 768 MiB decoded-audio audition limit. Use a DAW export until chunked shared-clock streaming is available.");
+        if(bytes>decodedAudioBudgetMiB(this.decodedBudgetMiB)*1024*1024){
+          throw Error(`Decoded audio needs at least ${Math.ceil(bytes/1048576)} MiB (budget: ${decodedAudioBudgetMiB(this.decodedBudgetMiB)} MiB; decode rate: ${buffer.sampleRate} Hz). Increase the audio budget or use a smaller project.`);
         }
         if(!src.timelinePositioned&&alignedDuration>0&&Math.abs(buffer.duration-alignedDuration)>0.15){
           throw Error(`Stem lengths differ by more than 150ms (${src.filename}). Re-run separation or repair the source before aligned audition.`);

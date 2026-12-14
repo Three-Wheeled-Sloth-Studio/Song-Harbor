@@ -45,8 +45,8 @@ export function DeshimmerCleanup({
     return()=>{alive=false;window.clearInterval(id);};
   },[base,job?.id,job?.status]);
   async function start(){
-    if(locked||!selected||!engine?.ready)return;
-    engine.clearCandidatePreview();
+    if(locked||!selected)return;
+    engine?.clearCandidatePreview();
     setJob(null);setError("");setLoadedId(null);setListen("original");
     setBusy(true);
     try{
@@ -86,8 +86,8 @@ export function DeshimmerCleanup({
     return()=>{alive=false;window.clearInterval(timer);};
   },[batchBase,tracks]);
   async function startAll(resume=false){
-    if(locked||!tracks.length||!engine?.ready)return;
-    engine.clearCandidatePreview();setLoadedId(null);setJob(null);setError("");
+    if(locked||!tracks.length)return;
+    engine?.clearCandidatePreview();setLoadedId(null);setJob(null);setError("");
     setBusy(true);
     try{
       const response=await fetch(batchBase+(resume?"?resume=true":""),{method:"POST"});
@@ -169,9 +169,9 @@ export function DeshimmerCleanup({
         <option value="">Select stem</option>
         {tracks.map(track=><option key={track.track_id} value={track.working_filename}>{track.display_name}</option>)}
       </select>
-      <button type="button" disabled={locked||!selected||!engine?.ready}
+      <button type="button" disabled={locked||!selected}
         onClick={()=>void start()}>Optimize</button>
-      <button type="button" disabled={locked||!tracks.length||!engine?.ready}
+      <button type="button" disabled={locked||!tracks.length}
         onClick={()=>void startAll()}>Optimize all stems</button>
     </div>
     {(batchRunning||batch.length>0)&&<div className="song-deshimmer-batch" aria-label="All stems optimization progress">
@@ -192,6 +192,7 @@ export function DeshimmerCleanup({
         </li>)}
       </ul>
     </div>}
+    {candidateReady&&!engine?.ready&&<p role="status">Candidate ready. Playback must be available for A/B audition.</p>}
     {candidateReady&&<div className="song-deshimmer-audition" aria-label="Cleanup audition">
       <button type="button" className="song-deshimmer-play"
         aria-label={playing?"Pause cleanup audition":"Play cleanup audition"}

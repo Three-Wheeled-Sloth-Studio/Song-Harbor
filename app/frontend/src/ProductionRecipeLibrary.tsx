@@ -8,6 +8,7 @@ export function ProductionRecipeLibrary({onClose}:{onClose:()=>void}) {
   const [selected,setSelected]=useState("");
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState("");
   const key=(e:Entry)=>e.origin+":"+e.recipe.id+":"+e.recipe.revision;
   async function refresh(){
     const response=await fetch("/api/production-recipes");
@@ -19,13 +20,14 @@ export function ProductionRecipeLibrary({onClose}:{onClose:()=>void}) {
   }
   useEffect(()=>{void refresh().catch(e=>setError(String(e)));},[]);
   async function load(file:File){
-    setBusy(true);setError("");
+    setBusy(true);setError("");setNotice("");
     try{
       const data=new FormData();data.append("file",file);
       const response=await fetch("/api/production-recipes",{method:"POST",body:data});
       const result=await response.json();
       if(!response.ok)throw Error(result.detail||"Recipe import failed");
-      await refresh();setSelected("custom:"+result.id+":"+result.revision);
+      await refresh();setSelected(key(result as Entry));
+      setNotice(({existing:"Existing recipe selected.",copied:"Imported as a custom copy.",revised:"Imported as a new revision.",imported:"Recipe imported."} as Record<string,string>)[result.outcome]||"Recipe loaded.");
     }catch(e){setError(String(e));}finally{setBusy(false);}
   }
   const entry=entries.find(e=>key(e)===selected);
@@ -44,6 +46,7 @@ export function ProductionRecipeLibrary({onClose}:{onClose:()=>void}) {
       <label>Import JSON recipe <input type="file" accept=".json,application/json" disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)void load(file);}}/></label>
       <Button disabled={!entry||busy} onClick={download}>Export recipe</Button>
       {busy&&<p role="status">Importing recipe...</p>}
+      {notice&&<p role="status">{notice}</p>}
       {error&&<p role="alert">{error}</p>}
     </div>
   </Dialog>;

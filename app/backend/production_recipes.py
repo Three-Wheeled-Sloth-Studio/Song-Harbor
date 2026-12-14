@@ -3,11 +3,13 @@ import json
 import re
 import os
 import tempfile
+import threading
 from pathlib import Path
 
 BUILTINS = Path(__file__).resolve().parent / "recipes"
 CAPABILITIES = frozenset(["inventory","reference_mix","restoration_research","deshimmer","integrity_check","channel_split","musical_analysis","production_plan","render_master","approve_master","maestro_prepare","approve_video","maestro_render","video_finish"])
 MAX_BYTES = 65536
+_install_lock = threading.Lock()
 IDENT = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 
 def validate(value):
@@ -59,20 +61,47 @@ def catalog(root):
 
 def install(root, raw):
     recipe = decode(raw)
-    if any(row["recipe"]["id"] == recipe["id"] for row in catalog(root)["recipes"] if row["origin"] == "builtin"):
-        raise ValueError("Built-in recipe ID is reserved; use a different ID for a custom copy")
-    folder = root / "production_recipes"
-    folder.mkdir(parents=True, exist_ok=True)
-    target = folder / (recipe["id"] + "-" + str(recipe["revision"]) + ".json")
-    # Exclusive publish, never overwrite an existing revision.
-    fd, temp = tempfile.mkstemp(dir=folder, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(json.dumps(recipe, indent=2).encode("utf-8"))
+    with _install_lock:
+        rows = catalog(root)["recipes"]
+        for row in rows:
+            if row["recipe"] == recipe:
+                return {**row, "outcome": "existing"}
+        reserved = {row["recipe"]["id"] for row in rows if row["origin"] == "builtin"}
+        outcome = "imported"
+        if recipe["id"] in reserved:
+            base = recipe["id"][:57] + "-custom"
+            candidate = base
+            index = 2
+            while candidate in reserved:
+                suffix = "-" + str(index)
+                candidate = base[:64-len(suffix)] + suffix
+                index += 1
+            recipe = {**recipe, "id": candidate, "revision": 1}
+            outcome = "copied"
+        # A repeated import of the same modified definition should select its
+        # previously imported copy rather than proliferating revisions.
+        matching = [row for row in rows if row["origin"] == "custom"
+                    and row["recipe"]["id"] == recipe["id"]]
+        if outcome == "copied" or any(row["recipe"]["revision"] == recipe["revision"] for row in matching):
+            for row in matching:
+                if {**row["recipe"], "revision": recipe["revision"]} == recipe:
+                    return {**row, "outcome": "existing"}
+            if matching:
+                recipe["revision"] = max(row["recipe"]["revision"] for row in matching) + 1
+                if outcome != "copied":
+                    outcome = "revised"
+        validate(recipe)
+        folder = root / "production_recipes"
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / (recipe["id"] + "-" + str(recipe["revision"]) + ".json")
+        fd, temp = tempfile.mkstemp(dir=folder, suffix=".tmp")
         try:
-            os.link(temp, target)
-        except FileExistsError as exc:
-            raise ValueError("Recipe revision already exists; increment revision") from exc
-    finally:
-        Path(temp).unlink(missing_ok=True)
-    return recipe
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(json.dumps(recipe, indent=2).encode("utf-8"))
+            try:
+                os.link(temp, target)
+            except FileExistsError as exc:
+                raise ValueError("Recipe changed on disk; retry import") from exc
+        finally:
+            Path(temp).unlink(missing_ok=True)
+        return {"origin": "custom", "recipe": recipe, "outcome": outcome}

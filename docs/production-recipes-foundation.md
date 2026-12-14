@@ -5,3 +5,6 @@ Approved hybrid catalog: repository-owned immutable built-ins plus local custom 
 The supplied TWS Stem Production v1 is a generic template for the 12-stem workflow, not a runnable job. Import selection is the initial creative checkpoint; approval of mastered audio and video direction are explicit manual stages. No processing, restoration, mastering or external app launch occurs from the catalog.
 
 Next: versioned persistent job snapshots, adapter availability and dependency validation, resource locks, cancellation and retry; wire import and backend batch Deshimmer, common recording-integrity gates, split routing, full section-aware renderer, Maestro/TWS Video handoff. Research additional audible restoration separately; preserve provenance and use recording quality, not detector outcomes, as the acceptance target. Existing manual workflows remain unchanged. Local Windows and CI QA pending.
+
+## Import round-trip correction
+Identical definitions select their existing catalog entry. Modified built-ins import as custom copies; conflicting custom revisions allocate a new revision without overwriting existing files. The UI selects the returned catalog entry and reports the outcome. No manual JSON edits are required for normal import.

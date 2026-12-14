@@ -1,0 +1,3 @@
+# Persistent Deshimmer batch foundation (2026-12-14)
+
+Optimize All now submits one backend batch and polls its persisted stage record. The stage snapshot is stored per project in production_jobs/deshimmer.json. The UI can reopen a batch and explicitly resume cancelled/interrupted/failed processing. Ready candidates can be recovered after server restart with source hash and WAV format validation. No automatic acceptance. Existing single-stem review/adoption remains authoritative. Completed candidates are preserved on cancel. Full recipe dependency graph, multi-job history, general integrity gates, Accept All, update guards, crash/orphan process handling and Windows QA remain outstanding. This is a stage-specific first increment, not a complete recipe runner.

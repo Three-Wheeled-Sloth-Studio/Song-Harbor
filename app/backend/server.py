@@ -73,6 +73,7 @@ import curated_sfz
 import sfz_render_adapter
 import sfz_candidate_audio
 import deshimmer_stem_jobs
+import deshimmer_batch
 import deshimmer_versions
 import wav_metadata_inventory
 
@@ -2448,6 +2449,48 @@ def source_metadata_inventory(ident: str) -> dict:
     return {"files": results, "note": "Chunk presence and size only. No tag values or provenance verification."}
 
 
+@app.get("/api/projects/{ident}/cleanup/deshimmer-batch")
+def get_deshimmer_batch(ident: str):
+    if not get_job(ident):
+        raise HTTPException(404, "Song not found")
+    batch = deshimmer_batch.get(DATA_ROOT, ident)
+    if batch:
+        record = projects.read_project(DATA_ROOT, ident) or {}
+        accepted = {v.get("candidate_id") for v in record.get("stem_cleanup_versions", [])}
+        for item in batch["items"]:
+            state = item.get("job")
+            if state and item["status"] == "ready":
+                if state["id"] in accepted:
+                    item["status"] = "accepted"
+                else:
+                    try:
+                        deshimmer_stem_jobs.recover(DATA_ROOT, ident, state)
+                    except (ValueError, OSError, KeyError) as exc:
+                        item.update(status="failed", error=str(exc))
+    return batch
+
+@app.post("/api/projects/{ident}/cleanup/deshimmer-batch")
+def start_deshimmer_batch(ident: str, request: Request, resume: bool = False):
+    require_local_origin(request)
+    job = get_job(ident)
+    record = projects.read_project(DATA_ROOT, ident) if job else None
+    if not record or job.get("status") != "complete":
+        raise HTTPException(404, "Completed project not found")
+    files = record.get("files", [])
+    if not 1 <= len(files) <= 64:
+        raise HTTPException(400, "Choose 1-64 stems")
+    try:
+        return deshimmer_batch.start(DATA_ROOT, ident, files, resume)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+@app.post("/api/projects/{ident}/cleanup/deshimmer-batch/cancel")
+def cancel_deshimmer_batch(ident: str, request: Request):
+    require_local_origin(request)
+    if not get_job(ident):
+        raise HTTPException(404, "Song not found")
+    return deshimmer_batch.cancel(DATA_ROOT, ident)
+
 @app.post("/api/projects/{ident}/cleanup/deshimmer")
 def begin_deshimmer_stem(ident: str, request: Request, body: DeshimmerStemRequest) -> dict:
     """Start asynchronous processing of an existing, server-owned working stem."""
@@ -2459,6 +2502,8 @@ def begin_deshimmer_stem(ident: str, request: Request, body: DeshimmerStemReques
     if body.filename not in record.get("files", []):
         raise HTTPException(400, "Choose a stem in the current song")
     try:
+        if deshimmer_batch.active():
+            raise RuntimeError("A batch cleanup is running")
         return deshimmer_stem_jobs.start(DATA_ROOT, ident, body.filename)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc

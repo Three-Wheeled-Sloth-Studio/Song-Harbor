@@ -118,6 +118,27 @@ def _run(job: dict) -> None:
             if _active == job["id"]:
                 _active = None
 
+def recover(root: Path, song_id: str, state: dict) -> None:
+    """Restore a completed candidate from the persisted batch record."""
+    if not re.fullmatch(r"[a-f0-9]{32}", state["id"]) or not re.fullmatch(r"[a-f0-9]{12}", song_id):
+        raise ValueError("Invalid candidate identifier")
+    filename = state["filename"]
+    if Path(filename).name != filename:
+        raise ValueError("Invalid filename")
+    with _state_lock:
+        if state["id"] in _jobs:
+            return
+        source = root / "jobs" / song_id / "stems" / filename
+        folder = root / "jobs" / song_id / "cleanup_candidates" / state["id"]
+        if state["status"] != "ready" or not (folder / "recipe.json").is_file() or not (folder / "candidate.wav").is_file():
+            raise ValueError("Candidate files unavailable")
+        if _sha(source) != state["source_hash"]:
+            raise ValueError("Source changed; regenerate candidate")
+        with wave.open(str(source), "rb") as a, wave.open(str(folder / "candidate.wav"), "rb") as b:
+            if (a.getframerate(),a.getnchannels(),a.getnframes()) != (b.getframerate(),b.getnchannels(),b.getnframes()) or b.getsampwidth()!=3:
+                raise ValueError("Candidate format mismatch")
+        _jobs[state["id"]] = {**state,"song_id":song_id,"source":source,"folder":folder,"process":None}
+
 def status(song_id: str, candidate_id: str) -> dict:
     with _state_lock:
         job = _jobs.get(candidate_id)

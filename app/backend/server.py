@@ -270,6 +270,23 @@ class WorkingDirectoryRequest(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
 
 
+import audio_budget_settings
+
+class AudioBudgetRequest(BaseModel):
+    budget_mib: int = Field(strict=True)
+
+@app.get("/api/settings/audio-budget")
+def get_audio_budget():
+    return audio_budget_settings.read(APP_ROOT)
+
+@app.put("/api/settings/audio-budget")
+def put_audio_budget(body: AudioBudgetRequest, request: Request):
+    require_local_origin(request)
+    try:
+        return audio_budget_settings.save(APP_ROOT,body.budget_mib)
+    except (ValueError,OSError) as exc:
+        raise HTTPException(400,str(exc)) from exc
+
 @app.get("/api/settings/working-files")
 def working_files_status() -> dict[str, Any]:
     return workspace_settings.status(APP_ROOT, DATA_ROOT)

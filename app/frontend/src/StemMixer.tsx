@@ -267,13 +267,40 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
   useEffect(()=>()=>{audio.current?.setReferenceOriginal(false);},[]);
   const [error, setError] = useState("");
   const [audioError,setAudioError]=useState("");
-  const [audioBudget,setAudioBudget]=useState(()=>{
-    try{const n=Number(localStorage.getItem("song-harbor:audio-budget"));return [768,1024,2048,4096].includes(n)?n:768;}catch{return 768;}
-  });
+  const [audioBudget,setAudioBudget]=useState(768);
+  const [audioBudgetLoaded,setAudioBudgetLoaded]=useState(false);
+  const [audioBudgetError,setAudioBudgetError]=useState("");
+  const [audioBudgetSaving,setAudioBudgetSaving]=useState(false);
   const [audioRetry,setAudioRetry]=useState(0);
-  function changeAudioBudget(n:number){
-    setAudioBudget(n);
-    try{localStorage.setItem("song-harbor:audio-budget",String(n));}catch{/* Storage unavailable */}
+  useEffect(()=>{
+    let alive=true;
+    async function load(){
+      let legacy=768;
+      try{const n=Number(localStorage.getItem("song-harbor:audio-budget"));if([768,1024,2048,4096].includes(n))legacy=n;}catch{/* Storage unavailable */}
+      try{
+        const r=await fetch("/api/settings/audio-budget",{cache:"no-store"});
+        if(!r.ok)throw Error("Cannot read saved audio budget");
+        const value=await r.json() as {budget_mib:number;configured:boolean};
+        if(!alive)return;
+        if(!value.configured&&legacy!==768){
+          const saved=await fetch("/api/settings/audio-budget",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({budget_mib:legacy})});
+          if(!saved.ok)throw Error("Could not migrate previous audio budget");
+        }
+        if(alive)setAudioBudget(value.configured?value.budget_mib:legacy);
+      }catch(e){if(alive){setAudioBudget(legacy);setAudioBudgetError(String(e));}}
+      finally{if(alive)setAudioBudgetLoaded(true);}
+    }
+    void load();return()=>{alive=false;};
+  },[]);
+  async function changeAudioBudget(n:number){
+    setAudioBudgetSaving(true);setAudioBudgetError("");
+    try{
+      const r=await fetch("/api/settings/audio-budget",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({budget_mib:n})});
+      if(!r.ok)throw Error("Could not save audio budget for future launches");
+      setAudioBudget(n);
+      try{localStorage.setItem("song-harbor:audio-budget",String(n));}catch{/* Storage unavailable */}
+    }catch(e){setAudioBudgetError(String(e));}
+    finally{setAudioBudgetSaving(false);}
   }
   const [channels,setChannels]=useState<ChannelSets>({});
   const [routingVersion,setRoutingVersion]=useState(0);
@@ -430,6 +457,7 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
   },[]);
 
   useEffect(()=>{
+    if(!audioBudgetLoaded)return;
     let cancelled=false;
     const generation=++transportGeneration.current;
     const engine=new SharedClockAudition(audioBudget);
@@ -484,7 +512,7 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
       if(audio.current===engine)audio.current=null;
       void engine.dispose();
     };
-  },[files,jobId,expectedDuration,routingVersion,trackIdentities,sourceAudioRevision,audioBudget,audioRetry]);
+  },[files,jobId,expectedDuration,routingVersion,trackIdentities,sourceAudioRevision,audioBudget,audioRetry,audioBudgetLoaded]);
 
   useEffect(()=>{
     const levels:Record<string,{gain:number}>={};
@@ -1239,13 +1267,14 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
       <input id="song-project-name" value={title} maxLength={120} onChange={e => setTitle(e.target.value)} />
       <IconButton icon="▣" label="Save song" disabled={saving || !title.trim()} onClick={() => { void saveProject(); }}/>
     </div>
+    {audioBudgetError&&<p role="alert" className="error-message">{audioBudgetError}</p>}
     {audioError&&<section role="alert" className="error-message">
       <strong>Playback unavailable</strong><p>{audioError}</p>
-      <label>Decoded audio budget <select value={audioBudget} onChange={e=>changeAudioBudget(Number(e.target.value))}>
+      <label>Decoded audio budget <select value={audioBudget} disabled={audioBudgetSaving} onChange={e=>void changeAudioBudget(Number(e.target.value))}>
         {[768,1024,2048,4096].map(n=><option key={n} value={n}>{n} MiB</option>)}
       </select></label>
       <button type="button" onClick={()=>setAudioRetry(n=>n+1)}>Retry audio load</button>
-      <small>Higher budgets use system RAM; processing and export may need additional memory.</small>
+      <small>Budget is saved for future launches on this installation. Higher budgets use system RAM; processing and export may need additional memory.</small>
     </section>}
     {error && <p role="alert" className="error-message">{error}</p>}
     <div className="production-workspace">

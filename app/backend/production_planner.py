@@ -200,10 +200,30 @@ def generate(project: dict, metrics: list[dict], *, spatial: int = 65,
     stem_states = {row.get("filename"): row for row in project.get("stems", [])}
     any_solo = any(row.get("solo", False) for row in stem_states.values())
     children = project.get("channel_children", {})
-    protected_aliases = {"vocals", "bass", "drums"}
+    # Display names describe current musical roles; aliases are executable IDs.
+    labels = {row.get("stem_alias"): row.get("display_name") or row.get("stem_alias")
+              for row in project.get("source_tracks", [])}
+    def role(alias: str) -> str:
+        name = str(labels.get(alias) or alias).casefold().replace("_", " ").replace("-", " ")
+        words = name.split()
+        if "vocal" in name or "choir" in name:
+            if any(word in words for word in ("backing", "background", "choir", "echo", "effects", "harmony")):
+                return "backing-vocal"
+            if name in ("vocals", "vocal", "lead vocals", "primary vocals", "main vocals"):
+                return "lead-vocal"
+            return "unresolved-vocal"
+        return alias.casefold()
+    roles = {alias: role(alias) for alias in parents}
+    leads = [alias for alias in parents if roles[alias] == "lead-vocal"]
+    lead_alias = leads[0] if len(leads) == 1 else None
+    protected_aliases = {alias.casefold() for alias in parents
+                         if roles[alias] in ("lead-vocal", "unresolved-vocal", "bass", "drums")}
+    # The current duck detector is keyed to canonical Vocals, not an arbitrary lead.
+    # Never duck a vocal-class stem; disable automatic duck when the key is ambiguous.
     # Multiple independently recorded stems are the preferred source of
     # new stereo differentiation. Width alone cannot widen a mono source.
-    priority = ["other", "guitar", "piano", "synth", "strings", "ambience", "pads"]
+    priority = ["other", "guitar", "piano", "synth", "strings", "ambience", "pads", "brass"]
+    # Explicit backing vocal textures remain eligible for spatial treatment.
     candidates = sorted(
         (alias for alias in parents if alias.casefold() not in protected_aliases),
         key=lambda name: (priority.index(name.casefold()) if name.casefold() in priority else len(priority),
@@ -412,14 +432,15 @@ def generate(project: dict, metrics: list[dict], *, spatial: int = 65,
 
         # Create contrast by dynamically making room around the lead, not
         # forcing every section to one target loudness. Never touch lead/bass.
-        vocal_filename = lookup.get(known.get("vocals", ""))
+        vocal_filename = lookup.get(lead_alias or "")
         vocal_section = scoped.get((section["id"], vocal_filename))
         lead_active = not section_stems or (
             vocal_section is not None and vocal_section["coverage"] >= .2
             and vocal_section["rmsDbfs"] >= -43
         )
-        if dynamics >= 40 and known.get("vocals") and lead_active and local_eligible:
-            backing = local_eligible[0]["alias"]
+        duck_targets = [row for row in local_eligible if roles[row["alias"]] != "backing-vocal"]
+        if dynamics >= 40 and lead_alias == known.get("vocals") and lead_alias and lead_active and duck_targets:
+            backing = duck_targets[0]["alias"]
             if is_verse or is_break or intimate:
                 duck = round(min(4.0, 1.1 + dynamics * .027 + (.4 if intimate else 0)), 1)
                 if set_effect(backing, "duck", f"{duck:g}"):
@@ -452,7 +473,7 @@ def generate(project: dict, metrics: list[dict], *, spatial: int = 65,
                     return None
             return alias, evidence or {}
 
-        lead_role = active_role("vocals")
+        lead_role = active_role(lead_alias.casefold()) if lead_alias else None
         drum_role = active_role("drums")
         bass_role = active_role("bass")
         if lead_role and spatial >= 35:
@@ -537,7 +558,8 @@ def generate(project: dict, metrics: list[dict], *, spatial: int = 65,
     return {
         "profile": PROFILE, "content": content, "suggestions": added,
         "notes": notes, "source": "current-saved-section-text-plus-client-measured-mix",
-        "analysis_kind": "reviewed-context-v3", "stereo_sources": source_profiles,
+        "stem_roles": [{"alias": alias, "display_name": labels.get(alias) or alias, "role": roles[alias]} for alias in parents],
+        "analysis_kind": "reviewed-context-v4", "stereo_sources": source_profiles,
         "reviewed_sections": sum(key in {x["id"] for x in sections} for key in reviewed_context),
         "section_stem_count": len(scoped),
         "split_section_count": len(split_evidence),

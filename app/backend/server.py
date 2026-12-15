@@ -1812,9 +1812,18 @@ class TempoMapUpdateRequest(BaseModel):
     observations: list[dict[str, Any]] | None = None
 
 
+def _analysis_project(ident: str) -> None:
+    """Analysis assets belong to a completed project, including stem-only imports."""
+    if not re.fullmatch(r"[a-f0-9]{12}", ident):
+        raise HTTPException(404, "Song unavailable")
+    job = get_job(ident)
+    if not job or job.get("status") != "complete" or not projects.read_project(DATA_ROOT, ident):
+        raise HTTPException(404, "Completed song unavailable")
+
+
 @app.get("/api/projects/{ident}/tempo-map")
 def get_project_tempo_map(ident: str) -> dict[str, Any]:
-    _ace_project(ident)
+    _analysis_project(ident)
     asset = tempo_maps.read(DATA_ROOT / "jobs" / ident)
     return {"asset": asset, "exists": asset is not None}
 
@@ -1823,7 +1832,7 @@ def get_project_tempo_map(ident: str) -> dict[str, Any]:
 def create_project_tempo_map(ident: str, body: TempoMapCreateRequest,
                              request: Request) -> dict[str, Any]:
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     folder = DATA_ROOT / "jobs" / ident
     with lock:
         if tempo_maps.read(folder) is not None:
@@ -1840,7 +1849,7 @@ def update_project_tempo_map(ident: str, body: TempoMapUpdateRequest,
                              request: Request) -> dict[str, Any]:
     """Explicit author edits only; observations are never auto-promoted to anchors."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     folder = DATA_ROOT / "jobs" / ident
     with lock:
         current = tempo_maps.read(folder)
@@ -1865,7 +1874,7 @@ def measure_project_tempo(ident: str, body: TempoMeasureRequest,
                           request: Request) -> dict[str, Any]:
     """Analyze a verified immutable offline mix, never change the accepted map."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     with lock:
         active_audio = any(j.get("status") in ("uploading", "queued", "running")
                            or j.get("rendering") or j.get("exporting_waveform")
@@ -1926,7 +1935,7 @@ def preview_midi_proposal(ident:str,asset_id:str,body:MidiProposalPreviewRequest
                           request:Request)->dict[str,Any]:
     """Validate and diff a provider-neutral plan without writing project state."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         root=DATA_ROOT/"jobs"/ident
         asset=midi_arrangements.read(root,asset_id)
@@ -1953,7 +1962,7 @@ def direction_midi_proposal(ident:str,asset_id:str,body:MidiDirectionProposalReq
                             request:Request)->dict[str,Any]:
     """One action: inspect library, construct bounded preset plan, preview diff."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         root=DATA_ROOT/"jobs"/ident
         asset=midi_arrangements.read(root,asset_id)
@@ -1993,7 +2002,7 @@ def mock_midi_proposal(ident:str,asset_id:str,body:MidiMockProposalRequest,
                        request:Request)->dict[str,Any]:
     """Generate a reproducible local example plan, without writing it."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         root=DATA_ROOT/"jobs"/ident
         asset=midi_arrangements.read(root,asset_id)
@@ -2024,7 +2033,7 @@ def accept_midi_proposal(ident:str,asset_id:str,body:MidiProposalAcceptRequest,
                          request:Request)->dict[str,Any]:
     """Revalidate under project lock, then persist one MIDI revision; no audio."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         with lock:
             root=DATA_ROOT/"jobs"/ident
@@ -2048,7 +2057,7 @@ def accept_midi_proposal(ident:str,asset_id:str,body:MidiProposalAcceptRequest,
 
 @app.get("/api/projects/{ident}/midi-arrangements")
 def list_midi_arrangements(ident:str)->dict[str,Any]:
-    _ace_project(ident)
+    _analysis_project(ident)
     return {"arrangements":midi_arrangements.list_assets(DATA_ROOT/"jobs"/ident)}
 
 @app.post("/api/projects/{ident}/midi-arrangements/from-candidate")
@@ -2056,7 +2065,7 @@ def arrangement_from_candidate(ident:str,request:Request,
                                body:MidiArrangementFromCandidateRequest)->dict[str,Any]:
     """Freeze edited transcription notes independently of instrument render."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         candidate=bass_midi.read_json(DATA_ROOT/"jobs"/ident,body.candidate_id)
         asset=midi_arrangements.create(
@@ -2153,7 +2162,7 @@ def render_polyphonic_arrangement(ident:str,asset_id:str,request:Request,
     The regular candidate audition and track-acceptance flow is reused.
     """
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         project_root=DATA_ROOT/"jobs"/ident
         asset=midi_arrangements.read(project_root,asset_id)
@@ -2191,7 +2200,7 @@ def render_midi_sections(ident:str,asset_id:str,request:Request,
                          body:SectionalMidiRenderRequest)->dict[str,Any]:
     """Render independent section clips; acceptance controls each source mask."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     root=DATA_ROOT/"jobs"/ident
     created=[]
     try:
@@ -2248,7 +2257,7 @@ def render_midi_sections(ident:str,asset_id:str,request:Request,
 
 @app.get("/api/projects/{ident}/midi-arrangements/{asset_id}")
 def get_midi_arrangement(ident:str,asset_id:str)->dict[str,Any]:
-    _ace_project(ident)
+    _analysis_project(ident)
     try:return midi_arrangements.read(DATA_ROOT/"jobs"/ident,asset_id)
     except (ValueError,OSError,KeyError,TypeError) as exc:
         raise HTTPException(404,str(exc)) from exc
@@ -2258,7 +2267,7 @@ def edit_midi_arrangement(ident:str,asset_id:str,request:Request,
                           body:MidiArrangementEditRequest)->dict[str,Any]:
     """Revision-checked atomic patch. Useful for humans and future LLM proposals."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         with lock:
             root=DATA_ROOT/"jobs"/ident

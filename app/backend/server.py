@@ -72,6 +72,7 @@ import sfz_sample_recovery
 import curated_sfz
 import sfz_render_adapter
 import sfz_candidate_audio
+import deshimmer_adapter
 import deshimmer_stem_jobs
 import deshimmer_batch
 import deshimmer_versions
@@ -1514,6 +1515,31 @@ def browse_fluidsynth_settings(request:Request)->dict[str,str|None]:
         raise HTTPException(400,str(exc)) from exc
 
 
+@app.get("/api/settings/deshimmer")
+def get_deshimmer_settings():
+    return deshimmer_adapter.status()
+
+@app.post("/api/settings/deshimmer/detect")
+def detect_deshimmer_settings(request: Request):
+    require_local_origin(request)
+    return deshimmer_adapter.detect()
+
+@app.post("/api/settings/deshimmer/browse")
+def browse_deshimmer_settings(request: Request):
+    require_local_origin(request)
+    try:
+        return {"path":deshimmer_adapter.browse()}
+    except (OSError,RuntimeError) as exc:
+        raise HTTPException(400,str(exc)) from exc
+
+@app.put("/api/settings/deshimmer")
+def put_deshimmer_settings(body:FluidSynthPathRequest,request:Request):
+    require_local_origin(request)
+    try:
+        return deshimmer_adapter.save(body.path)
+    except (ValueError,OSError,RuntimeError) as exc:
+        raise HTTPException(400,str(exc)) from exc
+
 @app.get("/api/settings/sfizz")
 def get_sfizz_settings()->dict[str,Any]:
     return {"configured_path":sfz_render_adapter.configured_sfizz(APP_ROOT),
@@ -2480,6 +2506,7 @@ def start_deshimmer_batch(ident: str, request: Request, resume: bool = False):
     if not 1 <= len(files) <= 64:
         raise HTTPException(400, "Choose 1-64 stems")
     try:
+        deshimmer_adapter.resolve_python()
         return deshimmer_batch.start(DATA_ROOT, ident, files, resume)
     except (ValueError, OSError, RuntimeError) as exc:
         raise HTTPException(409, str(exc)) from exc

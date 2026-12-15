@@ -1,0 +1,3 @@
+# Deshimmer component reliability
+
+Settings > Components > Deshimmer provides Browse, Detect, Verify & save. Explicit saved path takes precedence over environment variable and bounded discovery. Configuration is machine-local config/deshimmer.json, gitignored and separate from project data. Verification imports the external API before saving, failed verification leaves prior settings unchanged. Detection does not silently change a saved path. Batch submission checks executable availability before scheduling all stems. A located executable is not equivalent to verified API compatibility. Windows QA pending. Updater lifecycle, progress, Accept All and full orchestration remain separate.

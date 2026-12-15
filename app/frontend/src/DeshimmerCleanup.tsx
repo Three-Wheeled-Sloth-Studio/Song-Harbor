@@ -162,6 +162,7 @@ export function DeshimmerCleanup({
   const candidateReady=job?.status==="ready";
   return <section aria-label="Deshimmer stem cleanup" className="song-deshimmer-tool"
       style={{display:"grid",gap:"0.5rem",padding:"0.25rem 0"}}>
+    {error&&<p role="alert" className="song-deshimmer-error"><strong>ERROR:</strong> {error.replace(/[.! ]+$/,"")}. Stem not updated.</p>}
     <div className="song-deshimmer-setup">
       <label htmlFor="deshimmer-source">Stem</label>
       <select id="deshimmer-source" aria-label="Stem to clean" disabled={locked}
@@ -213,9 +214,6 @@ export function DeshimmerCleanup({
     </div>}
     {job?.status==="failed"&&<p role="alert" className="song-deshimmer-error">
       <strong>ERROR:</strong> {job.message}. Stem not updated.
-    </p>}
-    {error&&<p role="alert" className="song-deshimmer-error">
-      <strong>ERROR:</strong> {error.replace(/[.! ]+$/,"")}. Stem not updated.
     </p>}
   </section>;
 }

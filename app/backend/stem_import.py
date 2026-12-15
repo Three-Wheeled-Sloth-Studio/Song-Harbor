@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROLES=("Vocals","Drums","Bass","Guitar","Piano","Other")
 ROLE_WORDS={
-    "Vocals":("vocals","vocal","vox","voice","lead vocal","backing vocal","bgv"),
+    "Vocals":("vocals","vocal","vox","voice","lead vocal"),
     "Drums":("drums","drum","percussion","perc","beats"),
     "Bass":("bass",),
     "Guitar":("guitar","guitars","gtr"),
@@ -23,6 +23,9 @@ SPLIT=re.compile(r"[\s._-]+")
 
 def infer_role(filename:str)->str|None:
     stem=Path(filename).stem.lower()
+    # A qualified vocal label must win over the generic vocal token.
+    if re.search(r"(?<![a-z0-9])(?:backing|background)[\\s._-]+(?:vocals?|vox|voice)(?![a-z0-9])|(?<![a-z0-9])bgv(?![a-z0-9])", stem):
+        return "Backing_Vocals"
     # Demucs/Song Harbor names often use "(Vocals)_htdemucs_6s.wav".
     # Match role words as independent terms, never substrings of song titles
     # (e.g. "Guitarist" should not be silently classified Guitar).
@@ -41,7 +44,7 @@ def guess_song_title(filenames:list[str])->str:
         stem=Path(filename).stem
         # Drop recognizable terminal stem label with optional separator and index.
         stem=re.sub(r"(?i)[\s._-]*\(?"
-            r"(vocals?|vox|voice|drums?|percussion|perc|beats|bass|guitars?|gtr|piano|keys|keyboard|other|instrumental|instruments|music)"
+            r"((?:backing|background)[\s._-]+vocals?|bgv|vocals?|vox|voice|drums?|percussion|perc|beats|bass|guitars?|gtr|piano|keys|keyboard|other|instrumental|instruments|music)"
             r"\)?(?:[\s._-]*\d{1,2})?$","",stem).strip(" ._-")
         names.append(stem)
     tokens=[list(filter(None,SPLIT.split(name))) for name in names]

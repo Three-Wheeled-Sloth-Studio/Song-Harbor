@@ -1683,7 +1683,13 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
             if(exporting)throw Error("ERROR: Mix export is running. Measurement blocked.");
             return engine.renderWav24();
           }}/>} 
-        {tool==="planner"&&<ProductionPlannerTool revision={()=>analysisRevision.current} projectId={jobId} sections={timelineSections} sourceStereo={()=>audio.current?.sourceStereoProfiles||[]} sectionStems={()=>audio.current?.sourceSectionProfiles(timelineSections)||[]} splitSections={()=>audio.current?.splitSectionProfiles(timelineSections)||[]} onReview={content=>{
+        {tool==="planner"&&<ProductionPlannerTool durationSeconds={duration} renderMix={async()=>{
+          const engine=audio.current;
+          if(correction||sectionPreviewActive)throw Error("Return to saved mix before measuring tempo.");
+          if(!engine?.ready||!declickLoaded)throw Error("Finish loading synchronized mix and saved repairs first.");
+          if(exporting)throw Error("Mix export is already running.");
+          return engine.renderWav24();
+        }} revision={()=>analysisRevision.current} projectId={jobId} sections={timelineSections} sourceStereo={()=>audio.current?.sourceStereoProfiles||[]} sectionStems={()=>audio.current?.sourceSectionProfiles(timelineSections)||[]} splitSections={()=>audio.current?.splitSectionProfiles(timelineSections)||[]} onReview={content=>{
           if((productionDraft||openTools.includes("songText")) &&
              !window.confirm("Replace any unsaved whole-song editor draft with this proposal?"))return;
           setProductionDraft(prev=>({id:(prev?.id||0)+1,content}));

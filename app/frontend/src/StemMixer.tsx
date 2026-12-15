@@ -15,13 +15,13 @@ import {SectionDeEssTool} from "./SectionDeEssTool";
 import { EndingTool } from "./EndingTool";
 import { compileSectionAutomation, valueAt } from "./SectionAutomation";
 import type {ReplacementMask} from "./ReplacementMasks";
-import { SharedClockAudition, MixHeadroomError, type AuditionSource,type DeclickRecipe } from "./SharedClockAudition";
+import { SharedClockAudition, MixHeadroomError, type AuditionSource,type DeclickRecipe,type StemIntegrityResult } from "./SharedClockAudition";
 import {DeclickWorkbench,type DeclickDraft} from "./DeclickWorkbench";
 import type {AudioFinding} from "./AudioCleanupAnalyzer";
 import {findingReviewKey,markReviewed} from "./FindingReview";
 import type {SectionInsight} from "./SectionInsights.ts";
 import {NarrativeDynamicsPanel,SectionComparisonPanel} from "./NarrativeDynamicsPanel";
-import {CleanupReview} from "./CleanupReview";
+import {CleanupReview,type SourceContainerRecord} from "./CleanupReview";
 import {DeshimmerCleanup} from "./DeshimmerCleanup";
 import {AccompanimentGenerator} from "./AccompanimentGenerator";
 import {BassMidiTool,type MidiRenderSession} from "./BassMidiTool";
@@ -248,8 +248,15 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
   const setCleanupLock=useCallback((locked:boolean)=>setCleanupLocked(locked),[]);
   const [cleanupStale,setCleanupStale]=useState(false);
   const [analyzing,setAnalyzing]=useState(false);
+  const [stemScanning,setStemScanning]=useState(false);
+  const [stemScanProgress,setStemScanProgress]=useState({done:0,total:0,name:""});
+  const [stemScanResults,setStemScanResults]=useState<readonly StemIntegrityResult[]>([]);
+  const [containerRecords,setContainerRecords]=useState<readonly SourceContainerRecord[]>([]);
+  const [stemScanError,setStemScanError]=useState("");
+  const stemScanCancel=useRef(false);
   const [cleanupError,setCleanupError]=useState("");
   const analysisRevision=useRef(0);
+  useEffect(()=>{setStemScanResults([]);setContainerRecords([]);},[sourceAudioRevision]);
   const [masterTrimDb,setMasterTrimDb]=useState(0);
   const [headroomIssue,setHeadroomIssue]=useState<{peakDbfs:number;additionalTrimDb:number}|null>(null);
   const headroomFixRef=useRef<HTMLElement|null>(null);
@@ -259,6 +266,15 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
   useEffect(()=>()=>{if(renderedUrl.current)URL.revokeObjectURL(renderedUrl.current);},[]);
   useEffect(()=>()=>{audio.current?.setReferenceOriginal(false);},[]);
   const [error, setError] = useState("");
+  const [audioError,setAudioError]=useState("");
+  const [audioBudget,setAudioBudget]=useState(()=>{
+    try{const n=Number(localStorage.getItem("song-harbor:audio-budget"));return [768,1024,2048,4096].includes(n)?n:768;}catch{return 768;}
+  });
+  const [audioRetry,setAudioRetry]=useState(0);
+  function changeAudioBudget(n:number){
+    setAudioBudget(n);
+    try{localStorage.setItem("song-harbor:audio-budget",String(n));}catch{/* Storage unavailable */}
+  }
   const [channels,setChannels]=useState<ChannelSets>({});
   const [routingVersion,setRoutingVersion]=useState(0);
   const [channelBusy,setChannelBusy]=useState(false);
@@ -416,7 +432,8 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
   useEffect(()=>{
     let cancelled=false;
     const generation=++transportGeneration.current;
-    const engine=new SharedClockAudition();
+    const engine=new SharedClockAudition(audioBudget);
+    setAudioError("");
     audio.current=engine;
     setAudioReady(false);
     setAudioLoad({ready:0,total:files.length});
@@ -457,7 +474,8 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
       if(cancelled)return;
       setAudioReady(false);
       setAudioLoad(null);
-      setError(err instanceof Error?err.message:String(err));
+      setAudioError(err instanceof Error?err.message:String(err));
+      void engine.dispose();
     });
     return ()=>{
       cancelled=true;
@@ -466,7 +484,7 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
       if(audio.current===engine)audio.current=null;
       void engine.dispose();
     };
-  },[files,jobId,expectedDuration,routingVersion,trackIdentities,sourceAudioRevision]);
+  },[files,jobId,expectedDuration,routingVersion,trackIdentities,sourceAudioRevision,audioBudget,audioRetry]);
 
   useEffect(()=>{
     const levels:Record<string,{gain:number}>={};
@@ -1126,6 +1144,7 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
 
   async function analyzeMix(){
     const engine=audio.current;
+    if(stemScanning)return;
     if(!engine?.ready){setCleanupError("Wait for synchronized audio to load before analyzing.");return;}
     const revision=analysisRevision.current;
     setAnalyzing(true);setCleanupError("");
@@ -1142,6 +1161,28 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
     }catch(e){
       setCleanupError(e instanceof Error?e.message:"Sound analysis failed");
     }finally{setAnalyzing(false);}
+  }
+  async function analyzeAllStems(){
+    const engine=audio.current;
+    if(!engine?.ready||stemScanning||analyzing||cleanupLocked||exporting)return;
+    stemScanCancel.current=false;
+    setStemScanning(true);setStemScanError("");setStemScanResults([]);
+    setContainerRecords([]);
+    setStemScanProgress({done:0,total:engine.declickSourceKeys.length,name:""});
+    const revision=analysisRevision.current;
+    try{
+      try{
+        const response=await fetch("/api/projects/"+encodeURIComponent(jobId)+"/integrity/metadata",{cache:"no-store"});
+        if(!response.ok)throw Error("WAV metadata inventory unavailable (HTTP "+response.status+")");
+        const value=await response.json() as {files:SourceContainerRecord[]};
+        if(analysisRevision.current===revision)setContainerRecords(value.files);
+      }catch(e){setStemScanError("Metadata inventory: "+(e instanceof Error?e.message:String(e))+". Acoustic scan continues.");}
+      const results=await engine.analyzeAllStems((done,total,name)=>setStemScanProgress({done,total,name}),
+        ()=>stemScanCancel.current||analysisRevision.current!==revision);
+      if(analysisRevision.current!==revision)throw Error("Sources changed during analysis. Results discarded; scan again.");
+      setStemScanResults(results);
+    }catch(e){setStemScanError(e instanceof Error?e.message:String(e));}
+    finally{setStemScanning(false);}
   }
 
   async function exportMix(overrideTrimDb?:number) {
@@ -1198,6 +1239,15 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
       <input id="song-project-name" value={title} maxLength={120} onChange={e => setTitle(e.target.value)} />
       <IconButton icon="▣" label="Save song" disabled={saving || !title.trim()} onClick={() => { void saveProject(); }}/>
     </div>
+    {audioError&&<section role="alert" className="error-message">
+      <strong>Playback unavailable</strong><p>{audioError}</p>
+      <label>Decoded audio budget <select value={audioBudget} onChange={e=>changeAudioBudget(Number(e.target.value))}>
+        {[768,1024,2048,4096].map(n=><option key={n} value={n}>{n} MiB</option>)}
+      </select></label>
+      <button type="button" onClick={()=>setAudioRetry(n=>n+1)}>Retry audio load</button>
+      <small>Higher budgets use system RAM; processing and export may need additional memory.</small>
+    </section>}
+    {error && <p role="alert" className="error-message">{error}</p>}
     <div className="production-workspace">
       <main className="production-main">
         {audioLoad&&<div className="audition-buffer-status" role="status">
@@ -1539,7 +1589,10 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
         </>}
         {tool==="cleanup"&&<>
         <CleanupReview findings={cleanupFindings} reviewed={reviewedFindings} onReviewedChange={setReviewedFindings} comparison={audio.current?.stageComparison} scanned={cleanupScanned} stale={cleanupStale}
-          analyzing={analyzing} error={cleanupError} ready={audioReady} busy={exporting||Boolean(correction)}
+          analyzing={analyzing} error={cleanupError} ready={audioReady} busy={exporting||cleanupLocked||Boolean(correction)}
+          stemScanning={stemScanning} stemScanProgress={stemScanProgress} stemScanResults={stemScanResults} stemScanError={stemScanError}
+          containerRecords={containerRecords}
+          onScanStems={()=>{void analyzeAllStems();}} onCancelStemScan={()=>{stemScanCancel.current=true;}}
           onAnalyze={()=>{void analyzeMix();}} onSeek={seek} onTryCorrection={tryCorrection} onTryDeclick={tryDeclick}
           onLoop={(start,end)=>{
             setLoopIn(Math.min(start,duration));
@@ -1748,7 +1801,6 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
     </div>
     {dawOpen && <DawHandoff jobId={jobId} saveProject={saveProject} onClose={() => setDawOpen(false)} />}
     {notice && <p role="status" className="song-save-notice">{notice}</p>}
-    {error && <p role="alert" className="error-message">{error}</p>}
 
   </section>;
 }

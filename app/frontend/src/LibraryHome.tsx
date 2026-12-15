@@ -1,3 +1,4 @@
+import { ProductionRecipeLibrary } from "./ProductionRecipeLibrary";
 import { useEffect, useMemo, useState } from "react";
 import { Button, Dialog, EditableTitle, IconButton, Menu } from "@tws-ui/core/react";
 
@@ -13,6 +14,7 @@ export function LibraryHome({onOpenSong, onImport}: {
   onOpenSong: (legacyId: string) => void;
   onImport: () => void;
 }) {
+  const [recipesOpen,setRecipesOpen]=useState(false);
   const [songs, setSongs] = useState<Song[]>([]);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [collection, setCollection] = useState<string | null>(null);
@@ -225,6 +227,7 @@ export function LibraryHome({onOpenSong, onImport}: {
         <div className="lib-actions">
           <input type="search" aria-label="Search songs" placeholder="Search songs"
             value={search} onChange={e => setSearch(e.target.value)}/>
+          <IconButton icon="≡" label="Production recipes" onClick={()=>setRecipesOpen(true)}/>
           <IconButton icon="＋" label="Import song" onClick={onImport}/>
         </div>
       </div>
@@ -305,6 +308,7 @@ export function LibraryHome({onOpenSong, onImport}: {
         {showTrash ? "Restore" : "Remove from Library"}</button>
       <button role="menuitem" onClick={()=>{setHelpSong(context.song);setContext(null);}}>Help</button>
     </div>}
+    {recipesOpen && <ProductionRecipeLibrary onClose={()=>setRecipesOpen(false)}/>}
     {collectionSong && <Dialog open onOpenChange={v=>{if(!v)setCollectionSong(null);}}
       title="Add to collection" description={collectionSong.title}>
       <div className="lib-picker">

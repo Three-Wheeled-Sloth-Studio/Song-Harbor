@@ -3,6 +3,7 @@ import type {SharedClockAudition} from "./SharedClockAudition";
 
 type Job={id:string;status:string;message:string;filename:string;source_hash:string};
 type Track={track_id:string;working_filename:string;stem_alias:string;display_name:string};
+type BatchItem={filename:string;name:string;job:Job|null;status:"pending"|"running"|"ready"|"failed"|"cancelled"|"accepted";error?:string};
 const isRunning=(status:string)=>["queued","analyzing","optimizing","rendering"].includes(status);
 export function DeshimmerCleanup({
   jobId,tracks,engine,playing,onPlay,onLocked,onJobId,onInserted,onPause,onError
@@ -19,8 +20,12 @@ export function DeshimmerCleanup({
   const [error,setError]=useState("");
   const [loadedId,setLoadedId]=useState<string|null>(null);
   const [listen,setListen]=useState<"original"|"cleaned">("original");
+  const [batch,setBatch]=useState<BatchItem[]>([]);
+  const [batchRunning,setBatchRunning]=useState(false);
+  const [batchIndex,setBatchIndex]=useState(-1);
+  const [batchState,setBatchState]=useState("");
   const base="/api/projects/"+encodeURIComponent(jobId)+"/cleanup/deshimmer";
-  const locked=busy||previewBusy||Boolean(job&&isRunning(job.status));
+  const locked=busy||previewBusy||batchRunning||Boolean(job&&isRunning(job.status));
   useEffect(()=>{onLocked(locked);},[locked,onLocked]);
   useEffect(()=>{onJobId(locked?job?.id||null:null);},[locked,job?.id,onJobId]);
   useEffect(()=>()=>{onLocked(false);onJobId(null);engine?.clearCandidatePreview();},[engine,onLocked,onJobId]);
@@ -40,8 +45,8 @@ export function DeshimmerCleanup({
     return()=>{alive=false;window.clearInterval(id);};
   },[base,job?.id,job?.status]);
   async function start(){
-    if(locked||!selected||!engine?.ready)return;
-    engine.clearCandidatePreview();
+    if(locked||!selected)return;
+    engine?.clearCandidatePreview();
     setJob(null);setError("");setLoadedId(null);setListen("original");
     setBusy(true);
     try{
@@ -52,6 +57,55 @@ export function DeshimmerCleanup({
       setJob(result);
     }catch(e){setError(e instanceof Error?e.message:String(e));}
     finally{setBusy(false);}
+  }
+  const batchBase=base+"-batch";
+  type BatchRecord={status:string;items:Omit<BatchItem,"name">[]};
+  function applyBatch(value:BatchRecord|null){
+    if(!value)return;
+    setBatchState(value.status);
+    setBatchRunning(value.status==="running");
+    setBatch(value.items.map(item=>({...item,name:tracks.find(t=>t.working_filename===item.filename)?.display_name||item.filename})));
+    setBatchIndex(value.items.findIndex(item=>item.status==="running"));
+  }
+  useEffect(()=>{
+    let alive=true;
+    let inFlight=false;
+    async function poll(){
+      if(inFlight)return;
+      inFlight=true;
+      try{
+        const response=await fetch(batchBase,{cache:"no-store"});
+        if(!response.ok)throw Error("Batch status unavailable");
+        const value=await response.json() as BatchRecord|null;
+        if(alive)applyBatch(value);
+      }catch(e){if(alive)setError(String(e));}
+      finally{inFlight=false;}
+    }
+    void poll();
+    const timer=window.setInterval(()=>void poll(),1500);
+    return()=>{alive=false;window.clearInterval(timer);};
+  },[batchBase,tracks]);
+  async function startAll(resume=false){
+    if(locked||!tracks.length)return;
+    engine?.clearCandidatePreview();setLoadedId(null);setJob(null);setError("");
+    setBusy(true);
+    try{
+      const response=await fetch(batchBase+(resume?"?resume=true":""),{method:"POST"});
+      const result=await response.json();
+      if(!response.ok)throw Error(result.detail||"Unable to start batch");
+      applyBatch(result);
+    }catch(e){setError(String(e));}finally{setBusy(false);}
+  }
+  async function cancelAll(){
+    try{
+      const response=await fetch(batchBase+"/cancel",{method:"POST"});
+      if(!response.ok)throw Error("Unable to stop batch");
+    }catch(e){setError(String(e));}
+  }
+  function reviewCandidate(item:BatchItem){
+    if(locked||!item.job||item.status!=="ready")return;
+    onPause();engine?.clearCandidatePreview();setLoadedId(null);setListen("original");
+    setSelected(item.filename);setJob(item.job);setError("");
   }
   /** Load only once. Keep this on the existing Song Harbor shared clock. */
   async function ensurePreview():Promise<boolean>{
@@ -101,6 +155,7 @@ export function DeshimmerCleanup({
       // Preserve the tool/window; only candidate context is cleared.
       setJob(null);setLoadedId(null);setListen("original");setSelected("");
       onInserted({project:value.project,job:value.job});
+      setBatch(old=>old.filter(item=>item.job?.id!==job.id));
     }catch(e){const message=e instanceof Error?e.message:String(e);setError(message);onError(message);}
     finally{setBusy(false);}
   }
@@ -114,9 +169,30 @@ export function DeshimmerCleanup({
         <option value="">Select stem</option>
         {tracks.map(track=><option key={track.track_id} value={track.working_filename}>{track.display_name}</option>)}
       </select>
-      <button type="button" disabled={locked||!selected||!engine?.ready}
+      <button type="button" disabled={locked||!selected}
         onClick={()=>void start()}>Optimize</button>
+      <button type="button" disabled={locked||!tracks.length}
+        onClick={()=>void startAll()}>Optimize all stems</button>
     </div>
+    {(batchRunning||batch.length>0)&&<div className="song-deshimmer-batch" aria-label="All stems optimization progress">
+      <div role="status" aria-live="polite">
+        <strong>{batchRunning?"Optimizing all stems":"Batch: "+batchState}</strong>
+        {" - "}{batch.filter(item=>["ready","failed","cancelled","accepted"].includes(item.status)).length} of {batch.length} processed
+        {batchRunning&&batchIndex>=0&&"; current: "+batch[batchIndex]?.name}
+      </div>
+      <progress max={batch.length||1} value={batch.filter(item=>["ready","failed","cancelled","accepted"].includes(item.status)).length}
+        aria-label="Stems processed" style={{width:"100%"}}/>
+      {!batchRunning&&["interrupted","cancelled","failed"].includes(batchState)&&<button type="button" disabled={locked} onClick={()=>void startAll(true)}>Resume batch</button>}
+      {batchRunning&&<button type="button" onClick={()=>void cancelAll()}>Stop batch</button>}
+      <ul style={{margin:"0.25rem 0",paddingLeft:"1.4rem",maxHeight:"12rem",overflowY:"auto"}}>
+        {batch.map(item=><li key={item.filename}>
+          {item.name}: {item.status==="running"?(item.job?.message||"Starting"):item.status}
+          {item.error&&<span role="alert"> - ERROR: {item.error}. Stem not updated.</span>}
+          {item.status==="ready"&&<button type="button" disabled={locked} onClick={()=>reviewCandidate(item)}>Review candidate</button>}
+        </li>)}
+      </ul>
+    </div>}
+    {candidateReady&&!engine?.ready&&<p role="status">Candidate ready. Playback must be available for A/B audition.</p>}
     {candidateReady&&<div className="song-deshimmer-audition" aria-label="Cleanup audition">
       <button type="button" className="song-deshimmer-play"
         aria-label={playing?"Pause cleanup audition":"Play cleanup audition"}

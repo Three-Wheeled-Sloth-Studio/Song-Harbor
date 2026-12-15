@@ -46,6 +46,7 @@ import production_context
 import daw
 import audacity_handoff
 import channel_split
+import separation_preview
 import waveform_peaks
 import track_routing
 import app_update
@@ -72,7 +73,9 @@ import curated_sfz
 import sfz_render_adapter
 import sfz_candidate_audio
 import deshimmer_stem_jobs
+import deshimmer_batch
 import deshimmer_versions
+import wav_metadata_inventory
 
 APP_ROOT = Path(os.environ.get("SONG_HARBOR_HOME", str(Path(__file__).resolve().parents[2]))).resolve()
 DATA_ROOT = Path(os.environ.get("SONG_HARBOR_DATA", str(APP_ROOT / "data"))).resolve()
@@ -144,6 +147,22 @@ def require_local_origin(request: Request) -> None:
     if origin and origin not in {f"http://127.0.0.1:{APP_PORT}", f"http://localhost:{APP_PORT}", "http://127.0.0.1:5173", "http://localhost:5173"}:
         raise HTTPException(403, "Requests must originate from the local Song Harbor UI")
 
+
+import production_recipes
+
+@app.get("/api/production-recipes")
+def list_production_recipes():
+    return production_recipes.catalog(DATA_ROOT)
+
+@app.post("/api/production-recipes")
+async def import_production_recipe(request: Request, file: UploadFile = File(...)):
+    require_local_origin(request)
+    try:
+        return production_recipes.install(DATA_ROOT, await file.read(production_recipes.MAX_BYTES + 1))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        await file.close()
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
@@ -2402,6 +2421,76 @@ class DeshimmerStemRequest(BaseModel):
     filename: str
 
 
+@app.get("/api/projects/{ident}/integrity/metadata")
+def source_metadata_inventory(ident: str) -> dict:
+    """Report container/chunk presence for current working WAV stems; never return tag values."""
+    if not re.fullmatch(r"[a-f0-9]{12}", ident):
+        raise HTTPException(400, "Invalid song identifier")
+    record = projects.read_project(DATA_ROOT, ident)
+    if not record:
+        raise HTTPException(404, "Project not found")
+    files = record.get("files", [])
+    if len(files) > 128:
+        raise HTTPException(400, "Too many sources for bounded inventory")
+    results = []
+    for filename in files:
+        if not isinstance(filename, str) or Path(filename).name != filename or not filename.lower().endswith(".wav"):
+            continue
+        source = DATA_ROOT / "jobs" / ident / "stems" / filename
+        if not source.is_file():
+            results.append({"filename": filename, "status": "missing", "chunks": [], "metadata_chunks": 0,
+                            "container": "unknown", "message": "Working WAV not found"})
+            continue
+        try:
+            results.append(wav_metadata_inventory.inspect_wav(source))
+        except OSError as exc:
+            results.append({"filename": filename, "status": "error", "chunks": [], "metadata_chunks": 0,
+                            "container": "unknown", "message": str(exc)[:160]})
+    return {"files": results, "note": "Chunk presence and size only. No tag values or provenance verification."}
+
+
+@app.get("/api/projects/{ident}/cleanup/deshimmer-batch")
+def get_deshimmer_batch(ident: str):
+    if not get_job(ident):
+        raise HTTPException(404, "Song not found")
+    batch = deshimmer_batch.get(DATA_ROOT, ident)
+    if batch:
+        record = projects.read_project(DATA_ROOT, ident) or {}
+        accepted = {v.get("candidate_id") for v in record.get("stem_cleanup_versions", [])}
+        for item in batch["items"]:
+            state = item.get("job")
+            if state and item["status"] == "ready":
+                if state["id"] in accepted:
+                    item["status"] = "accepted"
+                else:
+                    try:
+                        deshimmer_stem_jobs.recover(DATA_ROOT, ident, state)
+                    except (ValueError, OSError, KeyError) as exc:
+                        item.update(status="failed", error=str(exc))
+    return batch
+
+@app.post("/api/projects/{ident}/cleanup/deshimmer-batch")
+def start_deshimmer_batch(ident: str, request: Request, resume: bool = False):
+    require_local_origin(request)
+    job = get_job(ident)
+    record = projects.read_project(DATA_ROOT, ident) if job else None
+    if not record or job.get("status") != "complete":
+        raise HTTPException(404, "Completed project not found")
+    files = record.get("files", [])
+    if not 1 <= len(files) <= 64:
+        raise HTTPException(400, "Choose 1-64 stems")
+    try:
+        return deshimmer_batch.start(DATA_ROOT, ident, files, resume)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+@app.post("/api/projects/{ident}/cleanup/deshimmer-batch/cancel")
+def cancel_deshimmer_batch(ident: str, request: Request):
+    require_local_origin(request)
+    if not get_job(ident):
+        raise HTTPException(404, "Song not found")
+    return deshimmer_batch.cancel(DATA_ROOT, ident)
+
 @app.post("/api/projects/{ident}/cleanup/deshimmer")
 def begin_deshimmer_stem(ident: str, request: Request, body: DeshimmerStemRequest) -> dict:
     """Start asynchronous processing of an existing, server-owned working stem."""
@@ -2413,6 +2502,8 @@ def begin_deshimmer_stem(ident: str, request: Request, body: DeshimmerStemReques
     if body.filename not in record.get("files", []):
         raise HTTPException(400, "Choose a stem in the current song")
     try:
+        if deshimmer_batch.active():
+            raise RuntimeError("A batch cleanup is running")
         return deshimmer_stem_jobs.start(DATA_ROOT, ident, body.filename)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -3461,6 +3552,90 @@ def export_to_daw(ident: str, request: Request, body: DawTargetRequest) -> dict[
         raise HTTPException(400, f"Could not prepare DAW files: {exc}") from exc
     finally:
         job["exporting_waveform"] = False
+
+
+class SeparationPreviewRequest(BaseModel):
+    track_id: str
+    start_seconds: float = Field(ge=0)
+    duration_seconds: float = Field(ge=0.5, le=1800)
+    model_id: str
+    full_stem: bool = False
+
+
+@app.get("/api/projects/{ident}/separation/models")
+def separation_preview_models(ident: str) -> dict[str, Any]:
+    job = get_job(ident)
+    if not job or job.get("status") != "complete":
+        raise HTTPException(409, "Open a completed song before refining stems")
+    try:
+        catalog = separation_preview.model_catalog(MODEL_ROOT)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, f"Separation models unavailable: {exc}") from exc
+    return {"models": catalog,
+            "hint": "Recommended models can be installed explicitly. No automatic downloads or stem replacement."}
+
+
+class SeparationModelInstallRequest(BaseModel):
+    model_id: str
+    acknowledged: bool = False
+
+
+@app.post("/api/projects/{ident}/separation/models/install")
+def install_separation_model(ident: str, request: Request,
+                             body: SeparationModelInstallRequest) -> dict[str, Any]:
+    require_local_origin(request)
+    job = get_job(ident)
+    if not job or job.get("status") != "complete":
+        raise HTTPException(409, "Open a completed song first")
+    try:
+        return separation_preview.install_model(MODEL_ROOT, body.model_id,
+                                                body.acknowledged, str(SEPARATOR))
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/projects/{ident}/separation/models/install/{install_id}")
+def separation_model_install_status(ident: str, install_id: str) -> dict[str, Any]:
+    if not get_job(ident):
+        raise HTTPException(404, "Song not found")
+    try:
+        return separation_preview.install_status(install_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/projects/{ident}/separation/previews")
+def start_separation_preview(ident: str, request: Request,
+                             body: SeparationPreviewRequest) -> dict[str, Any]:
+    require_local_origin(request)
+    job = get_job(ident)
+    record = projects.read_project(DATA_ROOT, ident) if job else None
+    if not record or job.get("status") != "complete":
+        raise HTTPException(409, "Complete a song before refining a stem")
+    try:
+        return separation_preview.submit(
+            DATA_ROOT, record, body.track_id, body.start_seconds,
+            body.duration_seconds, body.model_id, MODEL_ROOT,
+            dependency_tool("ffmpeg"), str(SEPARATOR), full_stem=body.full_stem)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/projects/{ident}/separation/previews/{candidate_id}")
+def separation_preview_status(ident: str, candidate_id: str) -> dict[str, Any]:
+    try:
+        return separation_preview.status(ident, candidate_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/projects/{ident}/separation/previews/{candidate_id}/audio/{filename}")
+def separation_preview_audio(ident: str, candidate_id: str, filename: str) -> FileResponse:
+    try:
+        path = separation_preview.audio_path(ident, candidate_id, filename)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return FileResponse(path, media_type="audio/wav", filename=path.name)
 
 
 class ChannelSplitRequest(BaseModel):

@@ -2495,6 +2495,18 @@ def source_metadata_inventory(ident: str) -> dict:
     return {"files": results, "note": "Chunk presence and size only. No tag values or provenance verification."}
 
 
+import cleanup_integrity
+
+@app.get("/api/projects/{ident}/cleanup/integrity")
+def compare_cleanup_versions(ident: str):
+    job=get_job(ident)
+    record=projects.read_project(DATA_ROOT,ident) if job else None
+    if not record or job.get("status")!="complete":
+        raise HTTPException(404,"Completed project not found")
+    if deshimmer_batch.active() or deshimmer_stem_jobs.is_active():
+        raise HTTPException(409,"Finish cleanup before comparing versions")
+    return {"items":cleanup_integrity.scan(DATA_ROOT,record)}
+
 @app.get("/api/projects/{ident}/cleanup/deshimmer-batch")
 def get_deshimmer_batch(ident: str):
     if not get_job(ident):

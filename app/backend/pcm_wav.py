@@ -6,7 +6,7 @@ import struct
 
 PCM_GUID = bytes.fromhex("0100000000001000800000aa00389b71")
 
-def inspect(path):
+def inspect(path, *, include_offset=False):
     size=path.stat().st_size
     with path.open("rb") as f:
         header=f.read(12)
@@ -17,6 +17,7 @@ def inspect(path):
             raise ValueError("Truncated RIFF")
         fmt=None
         data=None
+        data_offset=None
         for _ in range(4096):
             if f.tell()==end:
                 break
@@ -49,10 +50,12 @@ def inspect(path):
                 if data is not None:
                     raise ValueError("Multiple WAV data chunks")
                 data=length
+                data_offset=start
             f.seek(next_pos)
         else:
             raise ValueError("Too many WAV chunks")
         if fmt is None or data is None or data==0 or data%fmt[2]:
             raise ValueError("Invalid PCM data length")
         rate,channels,align,bits,valid=fmt
-        return (rate,channels,data//align,bits,valid)
+        result=(rate,channels,data//align,bits,valid)
+        return (*result,data_offset) if include_offset else result

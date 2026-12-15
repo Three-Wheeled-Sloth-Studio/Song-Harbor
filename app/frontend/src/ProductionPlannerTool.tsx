@@ -12,8 +12,8 @@ type Suggestion={section_id:string;label:string;directives:string[];measurements
 type Plan={content:string;profile:{name:string;id:string};suggestions:Suggestion[];
   notes:{section_id:string;note:string}[];stereo_sources?:StereoSource[];section_stem_count?:number;split_section_count?:number;reviewed_sections?:number;analysis_kind:string;disclaimer:string;source:string};
 
-export function ProductionPlannerTool({projectId,sections,analyze,sourceStereo,sectionStems,splitSections,onReview,revision}:{
-  revision:()=>number;projectId:string;sections:readonly {id:string;kind:string;number:number|null}[];
+export function ProductionPlannerTool({projectId,sections,analyze,sourceStereo,sectionStems,splitSections,onReview,revision,renderMix,durationSeconds}:{
+  revision:()=>number;renderMix:()=>Promise<Blob>;durationSeconds:number;projectId:string;sections:readonly {id:string;kind:string;number:number|null;start_seconds:number;end_seconds:number}[];
   analyze:()=>Promise<readonly SectionInsight[]>;
   sourceStereo:()=>readonly StereoSource[];sectionStems:()=>readonly SectionStem[];
   splitSections:()=>readonly SplitSection[];onReview:(content:string)=>void;
@@ -68,7 +68,7 @@ export function ProductionPlannerTool({projectId,sections,analyze,sourceStereo,s
         {busy?"Analyzing...":"Generate plan"}
       </Button>
     </div>
-    <UnifiedMusicalReview projectId={projectId} sections={sections} analyze={analyze} sectionStems={sectionStems} splitSections={splitSections} revision={revision}/>
+    <UnifiedMusicalReview projectId={projectId} sections={sections} analyze={analyze} sectionStems={sectionStems} splitSections={splitSections} revision={revision} renderMix={renderMix} durationSeconds={durationSeconds}/>
     <ProductionContextReview projectId={projectId} sections={sections} onSaved={()=>{setPlan(null);setCopied(false);}}/>
     {busy&&<p role="status">{phase}</p>}
     {error&&<p className="error-message" role="alert">{error}</p>}

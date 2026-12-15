@@ -8,3 +8,6 @@ Next: versioned persistent job snapshots, adapter availability and dependency va
 
 ## Import round-trip correction
 Identical definitions select their existing catalog entry. Modified built-ins import as custom copies; conflicting custom revisions allocate a new revision without overwriting existing files. The UI selects the returned catalog entry and reports the outcome. No manual JSON edits are required for normal import.
+
+## 2026-12-15 continuation
+User QA passed catalog import round-trip, persistent Deshimmer batch, extensible WAV recovery, individual adoption and split routing. Current track has also passed comparative integrity with two manually accepted exceptions. Next track-release priority is unified musical analysis, not recipe UI or bulk acceptance. Full runnable recipe orchestration remains unimplemented. See refs/handoffs/production-path-2026-12-15.md.

@@ -12,7 +12,7 @@ type Evidence={lyrics:Record<string,string>;context:Record<string,{tone:string;n
   metrics:readonly SectionInsight[];stems:readonly Stem[];splits:readonly Split[]};
 async function read(url:string){
   const response=await fetch(url,{cache:"no-store"});
-  if(!response.ok)throw Error("HTTP "+response.status);
+  if(!response.ok){const body=await response.json().catch(()=>null);throw Error("HTTP "+response.status+(body?.detail?": "+String(body.detail):""));}
   return response.json();
 }
 export function UnifiedMusicalReview({projectId,sections,analyze,sectionStems,splitSections,revision}:{
@@ -31,7 +31,8 @@ export function UnifiedMusicalReview({projectId,sections,analyze,sectionStems,sp
     const start=revision();
     try{
       const metrics=await analyze();
-      const stems=sectionStems(),splits=splitSections();
+      const raw=sectionStems(),splits=splitSections();
+      const stems=raw.filter((row,i)=>raw.findIndex(x=>x.sectionId===row.sectionId&&x.filename===row.filename)===i);
       const base="/api/projects/"+encodeURIComponent(projectId);
       const names=["sections/export","production-context","tempo-map","midi-arrangements","production-listening"];
       const results=await Promise.allSettled(names.map(name=>read(base+"/"+name)));
@@ -52,9 +53,9 @@ export function UnifiedMusicalReview({projectId,sections,analyze,sectionStems,sp
     <Button size="compact" variant="primary" disabled={busy} onClick={()=>void run()}>{busy?"Analyzing current mix...":"Analyze project"}</Button>
     {data&&<>
       <p>Read-only review. Saved evidence is not automatically verified against current audio.</p>
-      <p>Tempo: {data.tempo?.anchors.length||0} accepted anchors; {data.tempo?.observations.length||0} saved observations.</p>
+      <p>Tempo: {data.errors.some(x=>x.startsWith("tempo-map:"))?"Unavailable":`${data.tempo?.anchors.length||0} accepted anchors; ${data.tempo?.observations.length||0} saved observations.`}</p>
       {data.tempo?.anchors.map(a=><p key={a.sample}>{(a.sample/data.tempo!.sample_rate).toFixed(2)}s: {a.bpm} BPM, {a.meter.join("/")}</p>)}
-      <p>MIDI: {data.midi.length} saved arrangements (source freshness unverified).</p>
+      <p>MIDI: {data.errors.some(x=>x.startsWith("midi-arrangements:"))?"Unavailable":`${data.midi.length} saved arrangements (source freshness unverified).`}</p>
       {data.midi.map(a=><p key={a.asset_id}>{a.source.track_id}: {a.note_count} notes, revision {a.revision}, {a.source.method}</p>)}
       <p>Harmony: not yet integrated. Missing analysis is not a negative finding.</p>
       <p>MOSS: {data.moss.available?"Saved section observation; unverified":"No available section observation"}.</p>
@@ -65,8 +66,16 @@ export function UnifiedMusicalReview({projectId,sections,analyze,sectionStems,sp
           {m&&<p>Sampled peak {m.peakDbfs.toFixed(1)} dBFS; width {m.widthDb.toFixed(1)} dB; L/R {m.balanceDb.toFixed(1)} dB.</p>}
           {context&&<p>Reviewed direction ({context.origin}): {context.tone}. {context.note}</p>}
           {data.lyrics[s.id]&&<p style={{whiteSpace:"pre-wrap"}}>{data.lyrics[s.id]}</p>}
-          {data.stems.filter(x=>x.sectionId===s.id).map((x,i)=><p key={x.filename+i}>{x.filename}: {x.rmsDbfs.toFixed(1)} dBFS dry RMS; coverage {(x.coverage*100).toFixed(0)}%</p>)}
-          {data.splits.filter(x=>x.sectionId===s.id).map((x,i)=><p key={x.filename+i}>{x.filename} split: L {x.leftRmsDbfs.toFixed(1)}, R {x.rightRmsDbfs.toFixed(1)} dBFS</p>)}
+          {(() => {
+            const split=data.splits.filter(x=>x.sectionId===s.id);
+            const parent=data.stems.filter(x=>x.sectionId===s.id&&!split.some(y=>y.filename===x.filename));
+            const active=[...split.filter(x=>Math.max(x.leftRmsDbfs,x.rightRmsDbfs)>-60).map(x=>x.filename),...parent.filter(x=>x.rmsDbfs>-60).map(x=>x.filename)];
+            return <><p>Prominent stem activity (above -60 dBFS): {active.length?active.join(", "):"None"}</p>
+              <details><summary>Stem measurements ({split.length+parent.length})</summary>
+              {split.map(x=><p key={x.filename}>{x.filename}: L {x.leftRmsDbfs.toFixed(1)}, R {x.rightRmsDbfs.toFixed(1)} dBFS</p>)}
+              {parent.map(x=><p key={x.filename}>{x.filename}: {x.rmsDbfs.toFixed(1)} dBFS dry RMS</p>)}
+              </details></>;
+          })()}
           {data.moss.section_id===s.id&&<details><summary>Unverified MOSS observation</summary><p>{data.moss.review}</p></details>}
         </details>;
       })}

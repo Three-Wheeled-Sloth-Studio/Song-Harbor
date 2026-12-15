@@ -141,6 +141,10 @@ def recover(root: Path, song_id: str, state: dict) -> None:
         validate_candidate(source,folder / "candidate.wav",folder / "recipe.json",state["source_hash"])
         _jobs[state["id"]] = {**state,"status":"ready","message":"Recovered candidate ready for A/B comparison","song_id":song_id,"source":source,"folder":folder,"process":None}
 
+def is_active() -> bool:
+    with _state_lock:
+        return _active is not None
+
 def status(song_id: str, candidate_id: str) -> dict:
     with _state_lock:
         job = _jobs.get(candidate_id)

@@ -33,15 +33,38 @@ export function UpdateControl({instanceToken}:{instanceToken:string}){
   }
   async function install(){
     if(!state?.supported||!state.can_fast_forward||!instanceToken||state.busy)return;
-    if(!window.confirm("Save any edits not yet applied inside Song Harbor before restarting. A separate console will update the checkout, rebuild the interface and reopen the app. Continue?"))return;
+    if(!window.confirm("Save any edits not yet applied inside Song Harbor before restarting. Song Harbor will update and restart its backend. Continue?"))return;
     setRestarting(true);setError("");
     try{
       const response=await fetch("/api/runtime/update/relaunch",{
         method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({instance_token:instanceToken})
       });
-      const data=await response.json() as {detail?:string};
+      const data=await response.json() as {detail?:string;in_place?:boolean;expected_commit?:string};
       if(!response.ok)throw Error(data.detail||"Could not start update");
+      if(data.in_place){
+        const deadline=Date.now()+300000;
+        while(Date.now()<deadline){
+          await new Promise(resolve=>window.setTimeout(resolve,1500));
+          try{
+            const health=await fetch("/api/health",{cache:"no-store",signal:AbortSignal.timeout(3000)});
+            if(!health.ok)continue;
+            const h=await health.json() as {instance_token?:string};
+            if(!h.instance_token||h.instance_token===instanceToken)continue;
+            const version=await fetch("/api/runtime/version",{cache:"no-store",signal:AbortSignal.timeout(3000)});
+            if(!version.ok)continue;
+            const v=await version.json() as {commit?:string};
+            if(!v.commit||!data.expected_commit?.startsWith(v.commit)){
+              setError("Backend restarted, but the expected update was not installed. Refresh to reconnect to the installed build.");
+              setRestarting(false);return;
+            }
+            const page=await fetch("/",{cache:"no-store",signal:AbortSignal.timeout(3000)});
+            if(!page.ok)continue;
+            window.location.reload();return;
+          }catch{/* Backend is temporarily offline. */}
+        }
+        throw Error("Update did not reconnect within five minutes. Check the launcher console; refresh once the server is ready.");
+      }
     }catch(e){
       setRestarting(false);
       setError(e instanceof Error?e.message:"Update could not start");
@@ -65,7 +88,7 @@ export function UpdateControl({instanceToken}:{instanceToken:string}){
               disabled={restarting} onClick={()=>{void install();}}>Install &amp; relaunch</button>}
           </>
         :<small>{state.reason||"Update unavailable"}</small>}
-      {restarting&&<small>Update launched. This window will disconnect; use the new Song Harbor window when it opens.</small>}
+      {restarting&&<small>Updating backend and rebuilding interface. Keep this window open; older launchers may still open a replacement window.</small>}
       <button type="button" title="Close update status" aria-label="Close update status" onClick={()=>setState(null)}>×</button>
     </div>}
     {error&&<small role="alert" className="song-update-error">{error}</small>}

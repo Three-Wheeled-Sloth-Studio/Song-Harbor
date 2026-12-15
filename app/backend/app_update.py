@@ -93,9 +93,9 @@ def begin_relaunch(repository: Path, runtime_root: Path, previous_pid: int) -> N
                      cwd=str(repository), creationflags=flags, close_fds=True)
 
 
-def stop_after_response(delay_seconds: float = 0.8) -> None:
+def stop_after_response(delay_seconds: float = 0.8, exit_code: int = 0) -> None:
     """Exit only the web backend; the existing launcher then terminates normally."""
     def finish() -> None:
         time.sleep(delay_seconds)
-        os._exit(0)
+        os._exit(exit_code)
     threading.Thread(target=finish,daemon=True).start()

@@ -190,7 +190,7 @@ def runtime_status() -> dict[str, Any]:
                       or bool(job.get("exporting_waveform"))
                       for job in jobs.values())
     return {"instance_token": os.environ.get("SONG_HARBOR_INSTANCE_TOKEN", ""),
-            "pid": os.getpid(), "busy": running > 0, "active_jobs": running}
+            "pid": os.getpid(), "busy": running > 0 or deshimmer_batch.active() or deshimmer_stem_jobs.is_active(), "active_jobs": running}
 
 
 class QuitRequest(BaseModel):
@@ -247,6 +247,9 @@ def restart_with_update(body: RestartRequest, request: Request) -> dict[str, Any
     state=app_update.git_info(repository)
     if not state.get("supported") or not state.get("can_fast_forward"):
         raise HTTPException(409, state.get("reason") or "Cannot update this checkout safely")
+    if os.environ.get("SONG_HARBOR_INPLACE_UPDATE") == "1":
+        app_update.stop_after_response(exit_code=42)
+        return {"restarting":True,"in_place":True,"expected_commit":state["latest"]}
     try:
         app_update.begin_relaunch(repository,APP_ROOT,os.getpid())
     except (OSError,RuntimeError) as exc:

@@ -7,6 +7,7 @@
 #>
 [CmdletBinding()]
 param([string]$Root = "", [switch]$NoBrowser)
+$env:SONG_HARBOR_INPLACE_UPDATE = "1"
 $ErrorActionPreference = 'Stop'
 if (-not $Root) { $Root = Split-Path -Parent $PSScriptRoot }
 $Root = [IO.Path]::GetFullPath($Root)
@@ -44,6 +45,7 @@ $env:TMP = $env:TEMP
   New-Item -ItemType Directory -Force $_ | Out-Null
 }
 
+function Build-Interface {
 # Build the frontend *before* serving it. This also catches TSX errors
 # before a broken browser page appears. npm/Vite is never left running.
 $frontend = Join-Path $PSScriptRoot 'frontend'
@@ -66,6 +68,10 @@ if (-not (Test-Path -LiteralPath $index -PathType Leaf)) {
   throw "Frontend build did not produce $index"
 }
 
+
+}
+Build-Interface
+
 # Each launch gets a free ephemeral localhost port; existing Song Harbor
 # sessions (and completely unrelated programs) are never terminated.
 $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -84,10 +90,17 @@ Write-Host "Models: $env:SONG_HARBOR_MODELS"
 Write-Host "UI/API (single server): $url"
 
 $ownedBrowser = $null
-$backend = Start-Process -FilePath $python -ArgumentList @(
+$browserOpened = $false
+function Start-Backend {
+  $env:SONG_HARBOR_INSTANCE_TOKEN = [guid]::NewGuid().ToString("N")
+  $script:instanceToken = $env:SONG_HARBOR_INSTANCE_TOKEN
+  Start-Process -FilePath $python -ArgumentList @(
   ('"' + (Join-Path $PSScriptRoot 'backend\server.py') + '"')
 ) -WorkingDirectory $Root -PassThru -NoNewWindow
+}
+$backend = Start-Backend
 try {
+  while ($true) {
   $ready = $false
   $lastStartupError = ""
   for ($i=0; $i -lt 100; $i++) {
@@ -126,8 +139,9 @@ try {
     Start-Sleep -Milliseconds 250
   }
   if (-not $ready) { throw "Song Harbor did not become ready at $url. Last startup error: $lastStartupError" }
-  if (-not $NoBrowser) {
+  if (-not $NoBrowser -and -not $browserOpened) {
     $url = "http://127.0.0.1:$port/"
+    $browserOpened = $true
     $launched = $false
     # Respect the Windows HTTP UserChoice association. Never pick another browser
     # merely because its executable is installed or happens to be on PATH.
@@ -190,7 +204,13 @@ try {
     }
   }
   Write-Host 'Song Harbor is ready. Press Ctrl+C here to exit.'
-  Wait-Process -Id $backend.Id
+  $backend.WaitForExit()
+  if ($backend.ExitCode -ne 42) { break }
+  Write-Host 'Updating Song Harbor in place; keeping the current browser window.'
+  & (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/update-checkout.ps1') -Repository (Split-Path -Parent $PSScriptRoot)
+  Build-Interface
+  $backend = Start-Backend
+  }
 } finally {
   $backend.Refresh()
   if (-not $backend.HasExited) {

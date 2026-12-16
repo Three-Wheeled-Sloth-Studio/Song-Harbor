@@ -1,3 +1,12 @@
+## 2026-12-16 release checkpoint
+
+- User auditioned generated production mix and approved sound. Do not reopen arrangement or repeat stem-level cleanup.
+- Remaining audio step: independent full-mix audio restoration and listening QA, then video.
+- External tool selection and configuration belong outside Song Harbor. Research and processor-specific details are intentionally not tracked here.
+- Download filename corrected to sanitized song title in 63fd014. Local QA of that small change pending.
+- User authorized dev-to-main promotion. Check exact-head CI and use normal PR merge; no feature branches.
+- Deferred: updater working indicator, full custom section title QA, initial import classification controls, legacy alias normalization, analysis improvements.
+
 ## 2026-12-16 QA and release continuation
 
 - Dev update and current song reload clean; increased memory allowance persisted without prompting.

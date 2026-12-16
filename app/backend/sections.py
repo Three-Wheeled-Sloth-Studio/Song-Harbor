@@ -75,6 +75,8 @@ def display_tag(section: dict[str, Any]) -> str:
     label = section["kind"]
     if section.get("number") is not None:
         label += " " + str(section["number"])
+    if "category" in section:
+        label += " | category=" + (section.get("category") or "")
     return f"[{label} {seconds_to_stamp(section['start_seconds'])}-{seconds_to_stamp(section['end_seconds'])}]"
 
 def parse_tag(tag: str) -> dict[str, Any]:

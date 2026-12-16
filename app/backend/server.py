@@ -2857,6 +2857,8 @@ def resolved_song_duration(record: dict[str, Any], job: dict[str, Any]) -> float
 class SectionRecord(BaseModel):
     id: str | None = None
     kind: str
+    category: str | None = None
+    classification_origin: str | None = None
     number: int | None = None
     start_seconds: float
     end_seconds: float
@@ -2876,7 +2878,7 @@ def save_sections(ident: str, request: Request, body: SectionsRequest) -> dict[s
         raise HTTPException(404, "Completed song not found")
     try:
         proposed = sections.validate_sections(
-            [item.model_dump() for item in body.sections],
+            [item.model_dump(exclude_unset=True) for item in body.sections],
             duration=resolved_song_duration(record, job),
         )
     except ValueError as exc:

@@ -1807,7 +1807,7 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
               onClick={()=>{void exportMix();}}>
               {exporting?"Rendering WAV…":mixUrl?"Re-render full mix":"Render full mix WAV"}
             </button>
-            {mixUrl&&<a className="mix-download" href={mixUrl} download="Song Harbor Mix.wav"
+            {mixUrl&&<a className="mix-download" href={mixUrl} download={(title.replace(/[\\/:*?"<>|\u0000-\u001f]/g,"_").trim().replace(/[. ]+$/g,"").replace(/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?=\.|$)/i,"_$1")||"Untitled song")+".wav"}
               title="Save processed full mix WAV">Download full mix WAV</a>}
             {exporting?<Status tone="info">Rendering mix</Status>:mixUrl?<Status tone="success">Mix ready</Status>:null}
             {headroomIssue&&<p role="alert">Mix needs output headroom. Use the master output trim

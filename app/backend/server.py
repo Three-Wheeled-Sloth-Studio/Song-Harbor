@@ -1103,6 +1103,11 @@ class RenameTrackAlias(BaseModel):
     stem_alias: str = Field(min_length=1,max_length=32)
     display_name: str = Field(min_length=1,max_length=100)
 
+class TrackClassification(BaseModel):
+    track_id: str = Field(min_length=1,max_length=80)
+    instrument_category: str | None = Field(default=None,max_length=80)
+    musical_role: str | None = Field(default=None,max_length=80)
+
 class PositionTrack(BaseModel):
     track_id: str = Field(min_length=1,max_length=80)
     start_seconds: float = Field(ge=0)
@@ -2747,6 +2752,27 @@ def remove_project_track(ident: str, track_id: str, request: Request,
         archive_warning=f"Track was removed, but a project copy could not be archived: {exc}"
     return {"project":updated,"job":snapshot(job),"archived_to":str(archive),
             "archive_warning":archive_warning}
+
+
+@app.put("/api/projects/{ident}/tracks/classification")
+def classify_project_track(ident: str, request: Request, body: TrackClassification) -> dict[str, Any]:
+    require_local_origin(request)
+    job = get_job(ident)
+    with lock:
+        record = projects.read_project(DATA_ROOT, ident) if job else None
+        if not record or not job or job.get("status") != "complete":
+            raise HTTPException(404, "Completed song not found")
+        rows = track_lifecycle.ensure_identities(record)
+        row = next((r for r in rows if r["track_id"] == body.track_id), None)
+        if row is None:
+            raise HTTPException(404, "Track not found")
+        row["instrument_category"] = (body.instrument_category or "").strip() or None
+        row["musical_role"] = (body.musical_role or "").strip() or None
+        row["classification_origin"] = "author"
+        record["source_tracks"] = rows
+        record["updated_at"] = time.time()
+        projects.write_project(DATA_ROOT, record)
+    return {"tracks": rows}
 
 
 @app.put("/api/projects/{ident}/tracks/rename")

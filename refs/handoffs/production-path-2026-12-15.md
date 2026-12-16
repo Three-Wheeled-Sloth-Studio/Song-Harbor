@@ -1,3 +1,11 @@
+## 2026-12-16 QA and release continuation
+
+- Dev update and current song reload clean; increased memory allowance persisted without prompting.
+- Stem classification worked out of the box. Free-form section title editing deliberately not QA-tested.
+- UX backlog: Install and Relaunch must show a working animation during update/install/relaunch and communicate failures; prevent repeated activation.
+- Regenerated production draft no longer ducks vocals, and treats Vocals_2 as primary and Vocals as backing texture. These are legacy executable aliases, not display names. Verify the visible identity mapping before applying; do not reimport or automatically swap aliases. Existing rename workflow can migrate scripts, but defer alias normalization until safe and necessary.
+- Production draft remains reverb-heavy; audition before further tuning. Prioritize the current track release, cleanup, mastering and video over expanding classification or analysis. Initial import classification UI and full section-title QA remain deferred.
+
 # Song Harbor production-path handoff - 2026-12-15
 
 ## Current release decision (2026-12-15, afternoon)

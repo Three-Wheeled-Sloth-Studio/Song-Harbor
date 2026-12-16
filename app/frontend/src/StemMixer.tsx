@@ -48,7 +48,7 @@ type EffectKey="pan"|"width"|"space"|"reverb"|"ending"|"eq"|"compression"|"ducki
 const EFFECT_KEYS:EffectKey[]=["pan","width","space","reverb","eq","compression","ducking","deess","ending"];
 const DEFAULT_BYPASS:Record<EffectKey,boolean>={pan:false,width:false,space:false,reverb:false,eq:false,compression:false,ducking:false,deess:false,ending:false};
 export type SavedStem = {filename: string; gain: number; mute: boolean; solo: boolean};
-export type TrackIdentity = {track_id:string;working_filename:string;stem_alias:string;display_name:string;imported?:boolean;start_seconds?:number;duration_seconds?:number};
+export type TrackIdentity = {instrument_category?:string|null;musical_role?:string|null;classification_origin?:string;track_id:string;working_filename:string;stem_alias:string;display_name:string;imported?:boolean;start_seconds?:number;duration_seconds?:number};
 const names = ["Vocals", "Drums", "Bass", "Guitar", "Piano", "Other"];
 
 
@@ -149,6 +149,20 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
       .catch(()=>{if(!cancelled)setTrackIdentities([]);});
     return ()=>{cancelled=true;};
   },[jobId]);
+  async function classifyTrack(track:TrackIdentity,category:string|null,role:string|null){
+    setRenamingTrack(track.working_filename);setError("");
+    try{
+      const response=await fetch("/api/projects/"+jobId+"/tracks/classification",{
+        method:"PUT",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({track_id:track.track_id,instrument_category:category,musical_role:role})
+      });
+      const data=await response.json();
+      if(!response.ok)throw Error(data.detail||"Classification could not be saved");
+      setTrackIdentities(data.tracks);
+      setNotice("Classification saved. Track names and audio are unchanged.");
+    }catch(err){setError(err instanceof Error?err.message:String(err));}
+    finally{setRenamingTrack(null);}
+  }
   async function renameTrack(filename:string){
     const track=trackIdentities.find(t=>t.working_filename===filename);
     if(!track){setError("This track has no saved identity yet. Reopen the song and retry.");return;}
@@ -1390,6 +1404,18 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
             onClick={()=>void renameTrack(s.filename)}
             title={"Rename "+s.name+" and update its scripted production guidance"}
             aria-label={"Rename "+s.name}>✎</button>
+          {(()=>{const track=trackIdentities.find(t=>t.working_filename===s.filename);return track&&<details>
+            <summary title="Optional instrument category and musical role" aria-label={"Classify "+s.name}>Category: {track.instrument_category||"Unclassified"}</summary>
+            <label>Instrument <select aria-label={"Instrument category for "+s.name} disabled={renamingTrack!==null}
+              value={track.instrument_category||""} onChange={e=>void classifyTrack(track,e.target.value||null,e.target.value==="Vocals"?track.musical_role||null:null)}>
+              {[...new Set(["","Vocals","Bass","Drums","Percussion","Guitar","Piano","Keyboard","Strings","Brass","Synth","FX","Other",track.instrument_category||""])].map(v=><option key={v} value={v}>{v||"Unclassified"}</option>)}
+            </select></label>
+            {track.instrument_category==="Vocals"&&<label>Role <select aria-label={"Vocal role for "+s.name} disabled={renamingTrack!==null}
+              value={track.musical_role||""} onChange={e=>void classifyTrack(track,track.instrument_category||null,e.target.value||null)}>
+              {[...new Set(["","lead-vocal","backing-vocal",track.musical_role||""])].map(v=><option key={v} value={v}>{v||"Unclassified"}</option>)}
+            </select></label>}
+            <small>{track.classification_origin||"Unclassified"}</small>
+          </details>})()}
           {trackIdentities.find(t=>t.working_filename===s.filename)?.imported&&<>
             <button type="button" className="track-toggle" disabled={renamingTrack!==null}
               onClick={()=>void repositionTrack(trackIdentities.find(t=>t.working_filename===s.filename)!)}

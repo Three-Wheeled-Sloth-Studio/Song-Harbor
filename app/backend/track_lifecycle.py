@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import stem_import
 import section_import
 import section_production
 
@@ -33,6 +34,10 @@ def ensure_identities(project:dict[str,Any])->list[dict[str,Any]]:
                         "display_name":alias[0],"imported":False,
                         "start_seconds":0.0})
         seen_ids.add(track_id)
+    for record in records:
+        inferred=stem_import.classification(record.get("display_name") or record.get("original_filename") or record["stem_alias"])
+        for key,value in inferred.items():
+            record.setdefault(key,value)
     if {r.get("working_filename") for r in records}!=set(files):
         raise ValueError("Source-track mapping inconsistent with saved audio files")
     return records

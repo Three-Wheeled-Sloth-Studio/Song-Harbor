@@ -17,18 +17,13 @@ def parse_untimed(line: str) -> dict[str, Any]:
     if len(line) > 4096 or not line.startswith("[") or not line.endswith("]"):
         raise ValueError("Expected a bracketed section header")
     text = line[1:-1].strip()
-    kind = next((name for name in production_cues.TYPES if
-                 text.startswith(name) and
-                 (len(text) == len(name) or text[len(name)].isspace())), None)
-    if kind is None:
-        raise ValueError("Unknown section type")
-    remainder = text[len(kind):].strip()
-    number = None
-    tokens = remainder.split()
-    if tokens and tokens[0].isdigit():
-        number = int(tokens.pop(0))
-        if number < 1 or number > 99 or kind == "End":
-            raise ValueError("Invalid section number")
+    # Legacy spatial cues occupy the trailing token sequence only.
+    tokens = text.split()
+    edits = []
+    while tokens and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*:[^\s]+", tokens[-1]):
+        edits.insert(0, tokens.pop())
+    header = production_cues.parse_title(" ".join(tokens))
+    tokens = edits
     # Reuse the same spatial grammar as timed tags without inventing a time.
     directives = []
     used = set()
@@ -47,7 +42,7 @@ def parse_untimed(line: str) -> dict[str, Any]:
                            "bias": (pieces[1] if len(pieces) == 2 else "Center").lower()})
         if len(directives) > 64:
             raise ValueError("Too many spatial directives")
-    return {"kind": kind, "number": number, "spatial": directives}
+    return {**header, "spatial": directives}
 
 
 def parse(content: str, aliases:tuple[str,...]=section_production.ALIASES) -> list[dict[str, Any]]:
@@ -67,7 +62,7 @@ def parse(content: str, aliases:tuple[str,...]=section_production.ALIASES) -> li
             if not isinstance(entry, dict):
                 raise ValueError("Each section must be an object")
             result.append({key: entry[key] for key in
-                           ("id", "kind", "number", "start_seconds", "end_seconds", "spatial", "lyrics", "production")
+                           ("id", "kind", "number", "category", "classification_origin", "start_seconds", "end_seconds", "spatial", "lyrics", "production")
                            if key in entry})
         return result
 
@@ -220,9 +215,14 @@ def apply(project: dict[str, Any], content: str, mode: str,
     # section IDs when section order and identities are unchanged.
     if mode == "replace" and len(imported) == len(old):
         for current, prior in zip(imported, old):
-            if (not current.get("id") and current["kind"] == prior.get("kind")
-                    and current.get("number") == prior.get("number")):
+            if not current.get("id") and (
+                (current["kind"] == prior.get("kind") and current.get("number") == prior.get("number"))
+                or (abs(float(current["start_seconds"])-float(prior["start_seconds"]))<.001
+                    and abs(float(current["end_seconds"])-float(prior["end_seconds"]))<.001)):
                 current["id"] = prior["id"]
+            if current.get("id")==prior.get("id") and "category" not in current and "category" in prior:
+                current["category"]=prior["category"]
+                current["classification_origin"]=prior.get("classification_origin","author")
     combined = (old if mode == "append" else []) + imported
     validated = sections.validate_sections(combined, duration=duration)
     old_proposals = project.get("section_spatial_proposals", {})

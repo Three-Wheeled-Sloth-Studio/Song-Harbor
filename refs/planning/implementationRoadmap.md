@@ -157,3 +157,6 @@ The stage IDs below match the structured roadmap. Phases can overlap after inter
 ## Next actionable slice
 
 Complete the Agent Academy validation path, then deliver M0 local stem separation with benchmarked engines. After M0, proceed with the generation model-adapter experiment. The experiment should produce a machine-readable capability report and audio examples, making architecture choices evidence-based.
+
+## 2026-12-15 active internal production workstream
+For the current track-release vertical slice, see [production-path handoff](../handoffs/production-path-2026-12-15.md). Preparation through comparative integrity has been user-reviewed. Next: unified musical analysis -> production plan -> master approval -> video plan approval -> generation and finishing. This operational priority does not rewrite historical product milestones or accepted roadmap decisions.

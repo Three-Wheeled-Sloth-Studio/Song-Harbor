@@ -23,26 +23,33 @@ def stamp(value: str) -> float:
         raise ValueError("Invalid seconds in timecode")
     return int(minute) * 60 + sec
 
+def parse_title(text: str) -> dict[str, Any]:
+    """Separate free-form title from optional explicit category and legacy numbering."""
+    text = text.strip()
+    metadata = {}
+    if " | category=" in text:
+        text, category = text.rsplit(" | category=", 1)
+        metadata = {"category": category.strip() or None, "classification_origin": "author"}
+    if not text.strip() or len(text)>200:
+        raise ValueError("Section title must be 1-200 characters")
+    for kind in TYPES:
+        match = re.fullmatch(re.escape(kind) + r"(?:\s+(\d{1,2}))?", text)
+        if match:
+            number = int(match.group(1)) if match.group(1) else None
+            if number is not None and (number < 1 or kind == "End"):
+                raise ValueError("Invalid section number")
+            return {"kind": kind, "number": number, **metadata}
+    return {"kind": text, "number": None, **metadata}
+
+
 def parse_cue(line: str) -> dict[str, Any]:
     if len(line) > 4096 or not line.startswith("[") or not line.endswith("]"):
         raise ValueError("Cues must be bracketed and at most 4096 characters")
     text = line[1:-1].strip()
-    kind = next((name for name in TYPES if text.startswith(name) and
-                 (len(text) == len(name) or text[len(name)].isspace())), None)
-    if kind is None:
-        raise ValueError("Unrecognized section")
-    text = text[len(kind):].strip()
-    section_number: int | None = None
-    # Optional section index, e.g. Verse 2 1:15-1:45.
-    numbered = re.match(r"^(\d{1,2})\s+(?=\d{1,3}:)", text)
-    if numbered:
-        section_number = int(numbered.group(1))
-        if section_number < 1:
-            raise ValueError("Section number must be positive")
-        text = text[numbered.end():]
-    span = TIME.match(text)
+    span = re.search(rf"(?<!\S)({CLOCK})-({CLOCK})(?:\s+|$)", text)
     if not span:
         raise ValueError("Section cue requires a start-end time range")
+    header = parse_title(text[:span.start()].strip())
     start, end = map(stamp, span.groups())
     if start >= end:
         raise ValueError("Section end must be after start")
@@ -66,7 +73,7 @@ def parse_cue(line: str) -> dict[str, Any]:
             raise ValueError("Expected Left, Center or Right bias")
         edits.append({"track_alias": target, "width": choices[0].lower(),
                       "bias": bias.lower()})
-    return {"section": {"kind": kind, "number": section_number,
+    return {"section": {**header,
                         "start_seconds": start, "end_seconds": end},
             "spatial": edits, "status": "proposal"}
 

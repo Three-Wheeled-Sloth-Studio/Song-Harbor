@@ -72,6 +72,7 @@ import sfz_sample_recovery
 import curated_sfz
 import sfz_render_adapter
 import sfz_candidate_audio
+import deshimmer_adapter
 import deshimmer_stem_jobs
 import deshimmer_batch
 import deshimmer_versions
@@ -189,7 +190,7 @@ def runtime_status() -> dict[str, Any]:
                       or bool(job.get("exporting_waveform"))
                       for job in jobs.values())
     return {"instance_token": os.environ.get("SONG_HARBOR_INSTANCE_TOKEN", ""),
-            "pid": os.getpid(), "busy": running > 0, "active_jobs": running}
+            "pid": os.getpid(), "busy": running > 0 or deshimmer_batch.active() or deshimmer_stem_jobs.is_active(), "active_jobs": running}
 
 
 class QuitRequest(BaseModel):
@@ -246,6 +247,9 @@ def restart_with_update(body: RestartRequest, request: Request) -> dict[str, Any
     state=app_update.git_info(repository)
     if not state.get("supported") or not state.get("can_fast_forward"):
         raise HTTPException(409, state.get("reason") or "Cannot update this checkout safely")
+    if os.environ.get("SONG_HARBOR_INPLACE_UPDATE") == "1":
+        app_update.stop_after_response(exit_code=42)
+        return {"restarting":True,"in_place":True,"expected_commit":state["latest"]}
     try:
         app_update.begin_relaunch(repository,APP_ROOT,os.getpid())
     except (OSError,RuntimeError) as exc:
@@ -265,6 +269,23 @@ def dependency_tool(name: str) -> str:
 class WorkingDirectoryRequest(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
 
+
+import audio_budget_settings
+
+class AudioBudgetRequest(BaseModel):
+    budget_mib: int = Field(strict=True)
+
+@app.get("/api/settings/audio-budget")
+def get_audio_budget():
+    return audio_budget_settings.read(APP_ROOT)
+
+@app.put("/api/settings/audio-budget")
+def put_audio_budget(body: AudioBudgetRequest, request: Request):
+    require_local_origin(request)
+    try:
+        return audio_budget_settings.save(APP_ROOT,body.budget_mib)
+    except (ValueError,OSError) as exc:
+        raise HTTPException(400,str(exc)) from exc
 
 @app.get("/api/settings/working-files")
 def working_files_status() -> dict[str, Any]:
@@ -1082,6 +1103,11 @@ class RenameTrackAlias(BaseModel):
     stem_alias: str = Field(min_length=1,max_length=32)
     display_name: str = Field(min_length=1,max_length=100)
 
+class TrackClassification(BaseModel):
+    track_id: str = Field(min_length=1,max_length=80)
+    instrument_category: str | None = Field(default=None,max_length=80)
+    musical_role: str | None = Field(default=None,max_length=80)
+
 class PositionTrack(BaseModel):
     track_id: str = Field(min_length=1,max_length=80)
     start_seconds: float = Field(ge=0)
@@ -1514,6 +1540,31 @@ def browse_fluidsynth_settings(request:Request)->dict[str,str|None]:
         raise HTTPException(400,str(exc)) from exc
 
 
+@app.get("/api/settings/deshimmer")
+def get_deshimmer_settings():
+    return deshimmer_adapter.status()
+
+@app.post("/api/settings/deshimmer/detect")
+def detect_deshimmer_settings(request: Request):
+    require_local_origin(request)
+    return deshimmer_adapter.detect()
+
+@app.post("/api/settings/deshimmer/browse")
+def browse_deshimmer_settings(request: Request):
+    require_local_origin(request)
+    try:
+        return {"path":deshimmer_adapter.browse()}
+    except (OSError,RuntimeError) as exc:
+        raise HTTPException(400,str(exc)) from exc
+
+@app.put("/api/settings/deshimmer")
+def put_deshimmer_settings(body:FluidSynthPathRequest,request:Request):
+    require_local_origin(request)
+    try:
+        return deshimmer_adapter.save(body.path)
+    except (ValueError,OSError,RuntimeError) as exc:
+        raise HTTPException(400,str(exc)) from exc
+
 @app.get("/api/settings/sfizz")
 def get_sfizz_settings()->dict[str,Any]:
     return {"configured_path":sfz_render_adapter.configured_sfizz(APP_ROOT),
@@ -1766,9 +1817,18 @@ class TempoMapUpdateRequest(BaseModel):
     observations: list[dict[str, Any]] | None = None
 
 
+def _analysis_project(ident: str) -> None:
+    """Analysis assets belong to a completed project, including stem-only imports."""
+    if not re.fullmatch(r"[a-f0-9]{12}", ident):
+        raise HTTPException(404, "Song unavailable")
+    job = get_job(ident)
+    if not job or job.get("status") != "complete" or not projects.read_project(DATA_ROOT, ident):
+        raise HTTPException(404, "Completed song unavailable")
+
+
 @app.get("/api/projects/{ident}/tempo-map")
 def get_project_tempo_map(ident: str) -> dict[str, Any]:
-    _ace_project(ident)
+    _analysis_project(ident)
     asset = tempo_maps.read(DATA_ROOT / "jobs" / ident)
     return {"asset": asset, "exists": asset is not None}
 
@@ -1777,7 +1837,7 @@ def get_project_tempo_map(ident: str) -> dict[str, Any]:
 def create_project_tempo_map(ident: str, body: TempoMapCreateRequest,
                              request: Request) -> dict[str, Any]:
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     folder = DATA_ROOT / "jobs" / ident
     with lock:
         if tempo_maps.read(folder) is not None:
@@ -1794,7 +1854,7 @@ def update_project_tempo_map(ident: str, body: TempoMapUpdateRequest,
                              request: Request) -> dict[str, Any]:
     """Explicit author edits only; observations are never auto-promoted to anchors."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     folder = DATA_ROOT / "jobs" / ident
     with lock:
         current = tempo_maps.read(folder)
@@ -1819,7 +1879,7 @@ def measure_project_tempo(ident: str, body: TempoMeasureRequest,
                           request: Request) -> dict[str, Any]:
     """Analyze a verified immutable offline mix, never change the accepted map."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     with lock:
         active_audio = any(j.get("status") in ("uploading", "queued", "running")
                            or j.get("rendering") or j.get("exporting_waveform")
@@ -1880,7 +1940,7 @@ def preview_midi_proposal(ident:str,asset_id:str,body:MidiProposalPreviewRequest
                           request:Request)->dict[str,Any]:
     """Validate and diff a provider-neutral plan without writing project state."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         root=DATA_ROOT/"jobs"/ident
         asset=midi_arrangements.read(root,asset_id)
@@ -1907,7 +1967,7 @@ def direction_midi_proposal(ident:str,asset_id:str,body:MidiDirectionProposalReq
                             request:Request)->dict[str,Any]:
     """One action: inspect library, construct bounded preset plan, preview diff."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         root=DATA_ROOT/"jobs"/ident
         asset=midi_arrangements.read(root,asset_id)
@@ -1947,7 +2007,7 @@ def mock_midi_proposal(ident:str,asset_id:str,body:MidiMockProposalRequest,
                        request:Request)->dict[str,Any]:
     """Generate a reproducible local example plan, without writing it."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         root=DATA_ROOT/"jobs"/ident
         asset=midi_arrangements.read(root,asset_id)
@@ -1978,7 +2038,7 @@ def accept_midi_proposal(ident:str,asset_id:str,body:MidiProposalAcceptRequest,
                          request:Request)->dict[str,Any]:
     """Revalidate under project lock, then persist one MIDI revision; no audio."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         with lock:
             root=DATA_ROOT/"jobs"/ident
@@ -2002,7 +2062,7 @@ def accept_midi_proposal(ident:str,asset_id:str,body:MidiProposalAcceptRequest,
 
 @app.get("/api/projects/{ident}/midi-arrangements")
 def list_midi_arrangements(ident:str)->dict[str,Any]:
-    _ace_project(ident)
+    _analysis_project(ident)
     return {"arrangements":midi_arrangements.list_assets(DATA_ROOT/"jobs"/ident)}
 
 @app.post("/api/projects/{ident}/midi-arrangements/from-candidate")
@@ -2010,7 +2070,7 @@ def arrangement_from_candidate(ident:str,request:Request,
                                body:MidiArrangementFromCandidateRequest)->dict[str,Any]:
     """Freeze edited transcription notes independently of instrument render."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         candidate=bass_midi.read_json(DATA_ROOT/"jobs"/ident,body.candidate_id)
         asset=midi_arrangements.create(
@@ -2107,7 +2167,7 @@ def render_polyphonic_arrangement(ident:str,asset_id:str,request:Request,
     The regular candidate audition and track-acceptance flow is reused.
     """
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         project_root=DATA_ROOT/"jobs"/ident
         asset=midi_arrangements.read(project_root,asset_id)
@@ -2145,7 +2205,7 @@ def render_midi_sections(ident:str,asset_id:str,request:Request,
                          body:SectionalMidiRenderRequest)->dict[str,Any]:
     """Render independent section clips; acceptance controls each source mask."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     root=DATA_ROOT/"jobs"/ident
     created=[]
     try:
@@ -2202,7 +2262,7 @@ def render_midi_sections(ident:str,asset_id:str,request:Request,
 
 @app.get("/api/projects/{ident}/midi-arrangements/{asset_id}")
 def get_midi_arrangement(ident:str,asset_id:str)->dict[str,Any]:
-    _ace_project(ident)
+    _analysis_project(ident)
     try:return midi_arrangements.read(DATA_ROOT/"jobs"/ident,asset_id)
     except (ValueError,OSError,KeyError,TypeError) as exc:
         raise HTTPException(404,str(exc)) from exc
@@ -2212,7 +2272,7 @@ def edit_midi_arrangement(ident:str,asset_id:str,request:Request,
                           body:MidiArrangementEditRequest)->dict[str,Any]:
     """Revision-checked atomic patch. Useful for humans and future LLM proposals."""
     require_local_origin(request)
-    _ace_project(ident)
+    _analysis_project(ident)
     try:
         with lock:
             root=DATA_ROOT/"jobs"/ident
@@ -2449,6 +2509,18 @@ def source_metadata_inventory(ident: str) -> dict:
     return {"files": results, "note": "Chunk presence and size only. No tag values or provenance verification."}
 
 
+import cleanup_integrity
+
+@app.get("/api/projects/{ident}/cleanup/integrity")
+def compare_cleanup_versions(ident: str):
+    job=get_job(ident)
+    record=projects.read_project(DATA_ROOT,ident) if job else None
+    if not record or job.get("status")!="complete":
+        raise HTTPException(404,"Completed project not found")
+    if deshimmer_batch.active() or deshimmer_stem_jobs.is_active():
+        raise HTTPException(409,"Finish cleanup before comparing versions")
+    return {"items":cleanup_integrity.scan(DATA_ROOT,record)}
+
 @app.get("/api/projects/{ident}/cleanup/deshimmer-batch")
 def get_deshimmer_batch(ident: str):
     if not get_job(ident):
@@ -2480,6 +2552,7 @@ def start_deshimmer_batch(ident: str, request: Request, resume: bool = False):
     if not 1 <= len(files) <= 64:
         raise HTTPException(400, "Choose 1-64 stems")
     try:
+        deshimmer_adapter.resolve_python()
         return deshimmer_batch.start(DATA_ROOT, ident, files, resume)
     except (ValueError, OSError, RuntimeError) as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -2681,6 +2754,27 @@ def remove_project_track(ident: str, track_id: str, request: Request,
             "archive_warning":archive_warning}
 
 
+@app.put("/api/projects/{ident}/tracks/classification")
+def classify_project_track(ident: str, request: Request, body: TrackClassification) -> dict[str, Any]:
+    require_local_origin(request)
+    job = get_job(ident)
+    with lock:
+        record = projects.read_project(DATA_ROOT, ident) if job else None
+        if not record or not job or job.get("status") != "complete":
+            raise HTTPException(404, "Completed song not found")
+        rows = track_lifecycle.ensure_identities(record)
+        row = next((r for r in rows if r["track_id"] == body.track_id), None)
+        if row is None:
+            raise HTTPException(404, "Track not found")
+        row["instrument_category"] = (body.instrument_category or "").strip() or None
+        row["musical_role"] = (body.musical_role or "").strip() or None
+        row["classification_origin"] = "author"
+        record["source_tracks"] = rows
+        record["updated_at"] = time.time()
+        projects.write_project(DATA_ROOT, record)
+    return {"tracks": rows}
+
+
 @app.put("/api/projects/{ident}/tracks/rename")
 def rename_project_track(ident: str, request: Request, body: RenameTrackAlias) -> dict[str, Any]:
     """One atomic manifest replacement; no WAV file or other project mutation."""
@@ -2763,6 +2857,8 @@ def resolved_song_duration(record: dict[str, Any], job: dict[str, Any]) -> float
 class SectionRecord(BaseModel):
     id: str | None = None
     kind: str
+    category: str | None = None
+    classification_origin: str | None = None
     number: int | None = None
     start_seconds: float
     end_seconds: float
@@ -2782,7 +2878,7 @@ def save_sections(ident: str, request: Request, body: SectionsRequest) -> dict[s
         raise HTTPException(404, "Completed song not found")
     try:
         proposed = sections.validate_sections(
-            [item.model_dump() for item in body.sections],
+            [item.model_dump(exclude_unset=True) for item in body.sections],
             duration=resolved_song_duration(record, job),
         )
     except ValueError as exc:

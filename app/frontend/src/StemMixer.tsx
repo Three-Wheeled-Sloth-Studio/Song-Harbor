@@ -48,7 +48,7 @@ type EffectKey="pan"|"width"|"space"|"reverb"|"ending"|"eq"|"compression"|"ducki
 const EFFECT_KEYS:EffectKey[]=["pan","width","space","reverb","eq","compression","ducking","deess","ending"];
 const DEFAULT_BYPASS:Record<EffectKey,boolean>={pan:false,width:false,space:false,reverb:false,eq:false,compression:false,ducking:false,deess:false,ending:false};
 export type SavedStem = {filename: string; gain: number; mute: boolean; solo: boolean};
-export type TrackIdentity = {track_id:string;working_filename:string;stem_alias:string;display_name:string;imported?:boolean;start_seconds?:number;duration_seconds?:number};
+export type TrackIdentity = {instrument_category?:string|null;musical_role?:string|null;classification_origin?:string;track_id:string;working_filename:string;stem_alias:string;display_name:string;imported?:boolean;start_seconds?:number;duration_seconds?:number};
 const names = ["Vocals", "Drums", "Bass", "Guitar", "Piano", "Other"];
 
 
@@ -149,6 +149,20 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
       .catch(()=>{if(!cancelled)setTrackIdentities([]);});
     return ()=>{cancelled=true;};
   },[jobId]);
+  async function classifyTrack(track:TrackIdentity,category:string|null,role:string|null){
+    setRenamingTrack(track.working_filename);setError("");
+    try{
+      const response=await fetch("/api/projects/"+jobId+"/tracks/classification",{
+        method:"PUT",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({track_id:track.track_id,instrument_category:category,musical_role:role})
+      });
+      const data=await response.json();
+      if(!response.ok)throw Error(data.detail||"Classification could not be saved");
+      setTrackIdentities(data.tracks);
+      setNotice("Classification saved. Track names and audio are unchanged.");
+    }catch(err){setError(err instanceof Error?err.message:String(err));}
+    finally{setRenamingTrack(null);}
+  }
   async function renameTrack(filename:string){
     const track=trackIdentities.find(t=>t.working_filename===filename);
     if(!track){setError("This track has no saved identity yet. Reopen the song and retry.");return;}
@@ -267,13 +281,40 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
   useEffect(()=>()=>{audio.current?.setReferenceOriginal(false);},[]);
   const [error, setError] = useState("");
   const [audioError,setAudioError]=useState("");
-  const [audioBudget,setAudioBudget]=useState(()=>{
-    try{const n=Number(localStorage.getItem("song-harbor:audio-budget"));return [768,1024,2048,4096].includes(n)?n:768;}catch{return 768;}
-  });
+  const [audioBudget,setAudioBudget]=useState(768);
+  const [audioBudgetLoaded,setAudioBudgetLoaded]=useState(false);
+  const [audioBudgetError,setAudioBudgetError]=useState("");
+  const [audioBudgetSaving,setAudioBudgetSaving]=useState(false);
   const [audioRetry,setAudioRetry]=useState(0);
-  function changeAudioBudget(n:number){
-    setAudioBudget(n);
-    try{localStorage.setItem("song-harbor:audio-budget",String(n));}catch{/* Storage unavailable */}
+  useEffect(()=>{
+    let alive=true;
+    async function load(){
+      let legacy=768;
+      try{const n=Number(localStorage.getItem("song-harbor:audio-budget"));if([768,1024,2048,4096].includes(n))legacy=n;}catch{/* Storage unavailable */}
+      try{
+        const r=await fetch("/api/settings/audio-budget",{cache:"no-store"});
+        if(!r.ok)throw Error("Cannot read saved audio budget");
+        const value=await r.json() as {budget_mib:number;configured:boolean};
+        if(!alive)return;
+        if(!value.configured&&legacy!==768){
+          const saved=await fetch("/api/settings/audio-budget",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({budget_mib:legacy})});
+          if(!saved.ok)throw Error("Could not migrate previous audio budget");
+        }
+        if(alive)setAudioBudget(value.configured?value.budget_mib:legacy);
+      }catch(e){if(alive){setAudioBudget(legacy);setAudioBudgetError(String(e));}}
+      finally{if(alive)setAudioBudgetLoaded(true);}
+    }
+    void load();return()=>{alive=false;};
+  },[]);
+  async function changeAudioBudget(n:number){
+    setAudioBudgetSaving(true);setAudioBudgetError("");
+    try{
+      const r=await fetch("/api/settings/audio-budget",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({budget_mib:n})});
+      if(!r.ok)throw Error("Could not save audio budget for future launches");
+      setAudioBudget(n);
+      try{localStorage.setItem("song-harbor:audio-budget",String(n));}catch{/* Storage unavailable */}
+    }catch(e){setAudioBudgetError(String(e));}
+    finally{setAudioBudgetSaving(false);}
   }
   const [channels,setChannels]=useState<ChannelSets>({});
   const [routingVersion,setRoutingVersion]=useState(0);
@@ -430,6 +471,7 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
   },[]);
 
   useEffect(()=>{
+    if(!audioBudgetLoaded)return;
     let cancelled=false;
     const generation=++transportGeneration.current;
     const engine=new SharedClockAudition(audioBudget);
@@ -484,7 +526,7 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
       if(audio.current===engine)audio.current=null;
       void engine.dispose();
     };
-  },[files,jobId,expectedDuration,routingVersion,trackIdentities,sourceAudioRevision,audioBudget,audioRetry]);
+  },[files,jobId,expectedDuration,routingVersion,trackIdentities,sourceAudioRevision,audioBudget,audioRetry,audioBudgetLoaded]);
 
   useEffect(()=>{
     const levels:Record<string,{gain:number}>={};
@@ -1239,13 +1281,14 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
       <input id="song-project-name" value={title} maxLength={120} onChange={e => setTitle(e.target.value)} />
       <IconButton icon="▣" label="Save song" disabled={saving || !title.trim()} onClick={() => { void saveProject(); }}/>
     </div>
+    {audioBudgetError&&<p role="alert" className="error-message">{audioBudgetError}</p>}
     {audioError&&<section role="alert" className="error-message">
       <strong>Playback unavailable</strong><p>{audioError}</p>
-      <label>Decoded audio budget <select value={audioBudget} onChange={e=>changeAudioBudget(Number(e.target.value))}>
+      <label>Decoded audio budget <select value={audioBudget} disabled={audioBudgetSaving} onChange={e=>void changeAudioBudget(Number(e.target.value))}>
         {[768,1024,2048,4096].map(n=><option key={n} value={n}>{n} MiB</option>)}
       </select></label>
       <button type="button" onClick={()=>setAudioRetry(n=>n+1)}>Retry audio load</button>
-      <small>Higher budgets use system RAM; processing and export may need additional memory.</small>
+      <small>Budget is saved for future launches on this installation. Higher budgets use system RAM; processing and export may need additional memory.</small>
     </section>}
     {error && <p role="alert" className="error-message">{error}</p>}
     <div className="production-workspace">
@@ -1361,6 +1404,18 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
             onClick={()=>void renameTrack(s.filename)}
             title={"Rename "+s.name+" and update its scripted production guidance"}
             aria-label={"Rename "+s.name}>✎</button>
+          {(()=>{const track=trackIdentities.find(t=>t.working_filename===s.filename);return track&&<details>
+            <summary title="Optional instrument category and musical role" aria-label={"Classify "+s.name}>Category: {track.instrument_category||"Unclassified"}</summary>
+            <label>Instrument <select aria-label={"Instrument category for "+s.name} disabled={renamingTrack!==null}
+              value={track.instrument_category||""} onChange={e=>void classifyTrack(track,e.target.value||null,e.target.value==="Vocals"?track.musical_role||null:null)}>
+              {[...new Set(["","Vocals","Bass","Drums","Percussion","Guitar","Piano","Keyboard","Strings","Brass","Synth","FX","Other",track.instrument_category||""])].map(v=><option key={v} value={v}>{v||"Unclassified"}</option>)}
+            </select></label>
+            {track.instrument_category==="Vocals"&&<label>Role <select aria-label={"Vocal role for "+s.name} disabled={renamingTrack!==null}
+              value={track.musical_role||""} onChange={e=>void classifyTrack(track,track.instrument_category||null,e.target.value||null)}>
+              {[...new Set(["","lead-vocal","backing-vocal",track.musical_role||""])].map(v=><option key={v} value={v}>{v||"Unclassified"}</option>)}
+            </select></label>}
+            <small>{track.classification_origin||"Unclassified"}</small>
+          </details>})()}
           {trackIdentities.find(t=>t.working_filename===s.filename)?.imported&&<>
             <button type="button" className="track-toggle" disabled={renamingTrack!==null}
               onClick={()=>void repositionTrack(trackIdentities.find(t=>t.working_filename===s.filename)!)}
@@ -1654,7 +1709,13 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
             if(exporting)throw Error("ERROR: Mix export is running. Measurement blocked.");
             return engine.renderWav24();
           }}/>} 
-        {tool==="planner"&&<ProductionPlannerTool projectId={jobId} sections={timelineSections} sourceStereo={()=>audio.current?.sourceStereoProfiles||[]} sectionStems={()=>audio.current?.sourceSectionProfiles(timelineSections)||[]} splitSections={()=>audio.current?.splitSectionProfiles(timelineSections)||[]} onReview={content=>{
+        {tool==="planner"&&<ProductionPlannerTool durationSeconds={duration} renderMix={async()=>{
+          const engine=audio.current;
+          if(correction||sectionPreviewActive)throw Error("Return to saved mix before measuring tempo.");
+          if(!engine?.ready||!declickLoaded)throw Error("Finish loading synchronized mix and saved repairs first.");
+          if(exporting)throw Error("Mix export is already running.");
+          return engine.renderWav24();
+        }} revision={()=>analysisRevision.current} projectId={jobId} sections={timelineSections} sourceStereo={()=>audio.current?.sourceStereoProfiles||[]} sectionStems={()=>audio.current?.sourceSectionProfiles(timelineSections)||[]} splitSections={()=>audio.current?.splitSectionProfiles(timelineSections)||[]} onReview={content=>{
           if((productionDraft||openTools.includes("songText")) &&
              !window.confirm("Replace any unsaved whole-song editor draft with this proposal?"))return;
           setProductionDraft(prev=>({id:(prev?.id||0)+1,content}));
@@ -1746,7 +1807,7 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
               onClick={()=>{void exportMix();}}>
               {exporting?"Rendering WAV…":mixUrl?"Re-render full mix":"Render full mix WAV"}
             </button>
-            {mixUrl&&<a className="mix-download" href={mixUrl} download="Song Harbor Mix.wav"
+            {mixUrl&&<a className="mix-download" href={mixUrl} download={(title.replace(/[\\/:*?"<>|\u0000-\u001f]/g,"_").trim().replace(/[. ]+$/g,"").replace(/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?=\.|$)/i,"_$1")||"Untitled song")+".wav"}
               title="Save processed full mix WAV">Download full mix WAV</a>}
             {exporting?<Status tone="info">Rendering mix</Status>:mixUrl?<Status tone="success">Mix ready</Status>:null}
             {headroomIssue&&<p role="alert">Mix needs output headroom. Use the master output trim

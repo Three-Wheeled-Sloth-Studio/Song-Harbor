@@ -1,6 +1,7 @@
 import {useState} from "react";
 import {Button,Status} from "@tws-ui/core/react";
 import type {SectionInsight} from "./SectionInsights";
+import {UnifiedMusicalReview} from "./UnifiedMusicalReview";
 import {ProductionContextReview} from "./ProductionContextReview";
 
 type Direction="enhance"|"ominous"|"movement"|"contrast";
@@ -8,11 +9,11 @@ type StereoSource={filename:string;balanceDb:number;widthDb:number;correlation:n
 type SectionStem={sectionId:string;filename:string;key:string;channels:number;rmsDbfs:number;balanceDb:number;widthDb:number;correlation:number;coverage:number;startSeconds:number};
 type SplitSection={sectionId:string;filename:string;leftRmsDbfs:number;rightRmsDbfs:number;correlation:number;coverage:number};
 type Suggestion={section_id:string;label:string;directives:string[];measurements:SectionInsight};
-type Plan={content:string;profile:{name:string;id:string};suggestions:Suggestion[];
+type Plan={stem_roles?:{alias:string;display_name:string;role:string}[];content:string;profile:{name:string;id:string};suggestions:Suggestion[];
   notes:{section_id:string;note:string}[];stereo_sources?:StereoSource[];section_stem_count?:number;split_section_count?:number;reviewed_sections?:number;analysis_kind:string;disclaimer:string;source:string};
 
-export function ProductionPlannerTool({projectId,sections,analyze,sourceStereo,sectionStems,splitSections,onReview}:{
-  projectId:string;sections:readonly {id:string;kind:string;number:number|null}[];
+export function ProductionPlannerTool({projectId,sections,analyze,sourceStereo,sectionStems,splitSections,onReview,revision,renderMix,durationSeconds}:{
+  revision:()=>number;renderMix:()=>Promise<Blob>;durationSeconds:number;projectId:string;sections:readonly {id:string;kind:string;number:number|null;start_seconds:number;end_seconds:number}[];
   analyze:()=>Promise<readonly SectionInsight[]>;
   sourceStereo:()=>readonly StereoSource[];sectionStems:()=>readonly SectionStem[];
   splitSections:()=>readonly SplitSection[];onReview:(content:string)=>void;
@@ -67,6 +68,7 @@ export function ProductionPlannerTool({projectId,sections,analyze,sourceStereo,s
         {busy?"Analyzing...":"Generate plan"}
       </Button>
     </div>
+    <UnifiedMusicalReview projectId={projectId} sections={sections} analyze={analyze} sectionStems={sectionStems} splitSections={splitSections} revision={revision} renderMix={renderMix} durationSeconds={durationSeconds}/>
     <ProductionContextReview projectId={projectId} sections={sections} onSaved={()=>{setPlan(null);setCopied(false);}}/>
     {busy&&<p role="status">{phase}</p>}
     {error&&<p className="error-message" role="alert">{error}</p>}
@@ -82,6 +84,7 @@ export function ProductionPlannerTool({projectId,sections,analyze,sourceStereo,s
           }catch{setError("ERROR: Clipboard unavailable. Select and copy the draft text.");}
         })()}>{copied?"Copied":"Copy section text"}</Button>
       </div>
+      {plan.stem_roles?.filter(row=>row.alias!==row.display_name||row.role.includes("vocal")).map(row=><p key={row.alias}><strong>{row.display_name}</strong> | Script alias: {row.alias} | {row.role}</p>)}
       <textarea aria-label="Proposed whole-song section text"
         value={plan.content} rows={12} readOnly style={{width:"100%"}}/>
       <details><summary>Changes and evidence</summary>

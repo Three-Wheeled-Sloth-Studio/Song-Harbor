@@ -33,3 +33,7 @@ __pycache__/
 # Machine-local install configuration and downloaded FFmpeg binaries
 config/settings.json
 tools/ffmpeg/
+
+config/deshimmer.json
+
+config/audio-budget.json

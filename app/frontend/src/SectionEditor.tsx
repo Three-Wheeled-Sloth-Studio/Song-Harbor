@@ -4,6 +4,7 @@ import type {SectionInsight} from "./SectionInsights.ts";
 
 export type SongSection = {
   id: string; kind: string; number: number | null;
+  category?: string | null; classification_origin?: string;
   start_seconds: number; end_seconds: number;
 };
 const kinds = ["Intro", "Verse", "Pre-Chorus", "Chorus", "Bridge", "Instrumental", "Guitar Solo", "Outro", "End"];
@@ -33,6 +34,7 @@ export function SectionEditor({jobId,duration,position,initialSections,onSeek,vi
 }) {
   const [sections,setSections]=useState<SongSection[]>(initialSections||[]);
   const [kind,setKind]=useState("Chorus");
+  const [category,setCategory]=useState("");
   const [number,setNumber]=useState("");
   const [start,setStart]=useState<number|null>(null);
   const [end,setEnd]=useState<number|null>(null);
@@ -175,14 +177,16 @@ export function SectionEditor({jobId,duration,position,initialSections,onSeek,vi
             <button type="button" onClick={()=>setStart(position)} title="Mark start">In</button>
             <button type="button" onClick={()=>setEnd(position)} title="Mark end">Out</button>
             <span>{start===null?"—":stamp(start)} – {end===null?"—":stamp(end)}</span>
-            <select value={kind} aria-label="Section type" onChange={e=>setKind(e.target.value)}>
-              {kinds.map(x=><option key={x}>{x}</option>)}
+            <input value={kind} maxLength={200} aria-label="Section title" onChange={e=>setKind(e.target.value)}/>
+            <select value={category} aria-label="Optional section category" onChange={e=>setCategory(e.target.value)}>
+              <option value="">Infer or unclassified</option>
+              {kinds.filter(x=>x!=="End").map(x=><option key={x}>{x}</option>)}
             </select>
             <input type="number" min="1" max="99" placeholder="#" aria-label="Section number" value={number}
               onChange={e=>setNumber(e.target.value)}/>
-            <button type="button" title="Add section" disabled={busy||start===null||end===null||b-a<MIN_LENGTH||b>duration+0.005}
+            <button type="button" title="Add section" disabled={busy||!kind.trim()||start===null||end===null||b-a<MIN_LENGTH||b>duration+0.005}
               onClick={()=>void persist([...sections,{id:crypto.randomUUID().replaceAll("-",""),kind,
-                number:number?Number(number):null,start_seconds:a,end_seconds:b}])}>＋</button>
+                number:number?Number(number):null,...(category?{category,classification_origin:"author"}:{}),start_seconds:a,end_seconds:b}])}>＋</button>
           </div>
         </details>
       </div>
@@ -211,6 +215,13 @@ export function SectionEditor({jobId,duration,position,initialSections,onSeek,vi
       <div aria-hidden="true" style={{position:"absolute",left:`${100*(position-viewStart)/(viewEnd-viewStart)}%`,top:0,bottom:0,borderLeft:"2px solid #f2c46c",pointerEvents:"none"}}/>
     </div>}
     </div>
+    {selectedSection&&<details className="section-manual-controls" key={selectedSection.id}>
+      <summary title="Edit selected section title and optional category">Edit {selectedSection.kind}</summary>
+      <label>Title <input aria-label="Selected section title" defaultValue={selectedSection.kind+(selectedSection.number===null?"":" "+selectedSection.number)} maxLength={200} disabled={busy} onBlur={e=>{const name=e.target.value.trim();if(name&&name!==selectedSection.kind+(selectedSection.number===null?"":" "+selectedSection.number))void persist(sections.map(s=>s.id===selectedSection.id?{...s,kind:name,number:null}:s));}}/></label>
+      <label>Category <select aria-label="Selected section category" value={selectedSection.category===undefined?(kinds.includes(selectedSection.kind)?selectedSection.kind:""):(selectedSection.category||"")} disabled={busy} onChange={e=>void persist(sections.map(s=>s.id===selectedSection.id?{...s,category:e.target.value||null,classification_origin:"author"}:s))}>
+        <option value="">Unclassified</option>{[...new Set([...kinds.filter(x=>x!=="End"),...(selectedSection.category?[selectedSection.category]:[])])].map(x=><option key={x}>{x}</option>)}
+      </select></label>
+    </details>}
     {sectionAnalysisError&&<small role="alert">Section color analysis: {sectionAnalysisError}</small>}
     {error&&<small role="alert">{error}</small>}
     {message&&<small role="status">{message}</small>}

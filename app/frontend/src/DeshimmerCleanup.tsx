@@ -24,8 +24,20 @@ export function DeshimmerCleanup({
   const [batchRunning,setBatchRunning]=useState(false);
   const [batchIndex,setBatchIndex]=useState(-1);
   const [batchState,setBatchState]=useState("");
+  type IntegrityRow={filename:string;status:string;warnings:string[];rms_delta_db?:number|null;timing_variation_samples?:number|null;sample_rate?:number;timing_windows?:{offset_samples:number}[];stereo_correlation?:[number|null,number|null]};
+  const [integrity,setIntegrity]=useState<IntegrityRow[]|null>(null);
+  const [scanning,setScanning]=useState(false);
+  async function scanIntegrity(){
+    setScanning(true);setError("");setIntegrity(null);
+    try{
+      const response=await fetch("/api/projects/"+encodeURIComponent(jobId)+"/cleanup/integrity",{cache:"no-store"});
+      const result=await response.json() as {items?:IntegrityRow[];detail?:string};
+      if(!response.ok||!result.items)throw Error(result.detail||"Integrity scan failed");
+      setIntegrity(result.items);
+    }catch(e){setError(String(e));}finally{setScanning(false);}
+  }
   const base="/api/projects/"+encodeURIComponent(jobId)+"/cleanup/deshimmer";
-  const locked=busy||previewBusy||batchRunning||Boolean(job&&isRunning(job.status));
+  const locked=busy||previewBusy||batchRunning||scanning||Boolean(job&&isRunning(job.status));
   useEffect(()=>{onLocked(locked);},[locked,onLocked]);
   useEffect(()=>{onJobId(locked?job?.id||null:null);},[locked,job?.id,onJobId]);
   useEffect(()=>()=>{onLocked(false);onJobId(null);engine?.clearCandidatePreview();},[engine,onLocked,onJobId]);
@@ -162,6 +174,7 @@ export function DeshimmerCleanup({
   const candidateReady=job?.status==="ready";
   return <section aria-label="Deshimmer stem cleanup" className="song-deshimmer-tool"
       style={{display:"grid",gap:"0.5rem",padding:"0.25rem 0"}}>
+    {error&&<p role="alert" className="song-deshimmer-error"><strong>ERROR:</strong> {error.replace(/[.! ]+$/,"")}. Stem not updated.</p>}
     <div className="song-deshimmer-setup">
       <label htmlFor="deshimmer-source">Stem</label>
       <select id="deshimmer-source" aria-label="Stem to clean" disabled={locked}
@@ -173,6 +186,14 @@ export function DeshimmerCleanup({
         onClick={()=>void start()}>Optimize</button>
       <button type="button" disabled={locked||!tracks.length}
         onClick={()=>void startAll()}>Optimize all stems</button>
+    </div>
+    <div>
+      <button type="button" disabled={locked} onClick={()=>void scanIntegrity()}>{scanning?"Comparing accepted stems...":"Compare accepted stems"}</button>
+      {integrity&&<details open><summary>{integrity.filter(r=>r.status==="pass").length}/{integrity.length} passed comparison; {integrity.filter(r=>r.status!=="pass").length} require review</summary>
+        <table><thead><tr><th>Stem</th><th>Result</th><th>RMS Δ dB</th><th>Max lag ms</th><th>Timing variation ms</th><th>Notes</th></tr></thead><tbody>
+        {integrity.map(r=><tr key={r.filename}><td>{tracks.find(t=>t.working_filename===r.filename)?.display_name||r.filename}</td><td>{r.status}</td><td>{r.rms_delta_db??"—"}</td><td>{r.sample_rate&&r.timing_windows?.length?(1000*Math.max(...r.timing_windows.map(w=>Math.abs(w.offset_samples)))/r.sample_rate).toFixed(2):"—"}</td><td>{r.sample_rate&&r.timing_variation_samples!=null?(1000*r.timing_variation_samples/r.sample_rate).toFixed(2):"—"}</td><td>{r.warnings.join("; ")||"No threshold warnings"}</td></tr>)}
+        </tbody></table><small>Screening only; listen to confirm quality. No audio modified.</small>
+      </details>}
     </div>
     {(batchRunning||batch.length>0)&&<div className="song-deshimmer-batch" aria-label="All stems optimization progress">
       <div role="status" aria-live="polite">
@@ -213,9 +234,6 @@ export function DeshimmerCleanup({
     </div>}
     {job?.status==="failed"&&<p role="alert" className="song-deshimmer-error">
       <strong>ERROR:</strong> {job.message}. Stem not updated.
-    </p>}
-    {error&&<p role="alert" className="song-deshimmer-error">
-      <strong>ERROR:</strong> {error.replace(/[.! ]+$/,"")}. Stem not updated.
     </p>}
   </section>;
 }

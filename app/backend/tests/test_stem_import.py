@@ -33,6 +33,18 @@ class ImportTracksTests(unittest.TestCase):
         self.assertEqual([x["stem_alias"] for x in stems],
                          ["Vocals","Drums","Track01","Track02","Track03"])
 
+    def test_backing_vocal_identity_is_independent_of_import_order(self):
+        for names in (["Backing Vocals.wav", "Vocals.wav"],
+                      ["Vocals.wav", "Backing Vocals.wav"],
+                      ["Song - Backing_Vocals.wav", "Song - Vocals.wav"]):
+            rows = stem_import.identity_tracks(names)
+            self.assertEqual({r["stem_alias"] for r in rows}, {"Backing_Vocals", "Vocals"})
+            for row in rows:
+                if "backing" in row["original_filename"].lower():
+                    self.assertEqual(row["stem_alias"], "Backing_Vocals")
+        self.assertEqual(stem_import.guess_song_title(
+            ["Song - Backing Vocals.wav", "Song - Vocals.wav"]), "Song")
+
     def test_recognizes_demucs_parenthesized_stems(self):
         names=["Song_(Vocals)_htdemucs_6s.wav","Song_(Drums)_htdemucs_6s.wav",
                "Song_(Guitar)_htdemucs_6s.wav","Song Guitarist Strings.wav"]

@@ -58,6 +58,9 @@ export function AppSettings({open,onOpenChange,health,onReady,focus}:{
   const [fluidPath,setFluidPath]=useState("");
   const [sfizz,setSfizz]=useState<FluidSynthSettings|null>(null);
   const [sfizzPath,setSfizzPath]=useState("");
+  type DeshimmerSettings=FluidSynthSettings&{message:string;verified?:boolean};
+  const [deshimmer,setDeshimmer]=useState<DeshimmerSettings|null>(null);
+  const [deshimmerPath,setDeshimmerPath]=useState("");
 
   useEffect(()=>{
     if(!open)return;
@@ -76,6 +79,7 @@ export function AppSettings({open,onOpenChange,health,onReady,focus}:{
     void response<{python_executable:string}>("/api/settings/models/runtime/config","GET").then(x=>{setRuntimePython(x.python_executable);setSavedRuntimePython(x.python_executable);}).catch(e=>setError(String(e)));
     void fetch("/api/settings/fluidsynth").then(async r=>{if(!r.ok)throw Error("Could not read FluidSynth settings");return await r.json() as FluidSynthSettings;})
       .then(x=>{setFluid(x);setFluidPath(x.configured_path||x.resolved_path||"");}).catch(e=>setError(String(e)));
+    void response<DeshimmerSettings>("/api/settings/deshimmer","GET").then(x=>{setDeshimmer(x);setDeshimmerPath(x.configured_path||x.resolved_path||"");}).catch(e=>setError(String(e)));
     void fetch("/api/settings/sfizz").then(async r=>{
       if(!r.ok)throw Error("Could not read sfizz settings");
       return await r.json() as FluidSynthSettings;
@@ -394,6 +398,28 @@ export function AppSettings({open,onOpenChange,health,onReady,focus}:{
               setNotice(x.resolved_path?"sfizz renderer detected.":"sfizz renderer not detected in configured path or PATH.");
             })}>Detect</Button>
           </div>
+          <div className="setting-tool-row">
+            <span>Deshimmer <Status tone={deshimmer?.resolved_path?"success":"warning"}>{deshimmer?.verified?"Verified":deshimmer?.resolved_path?"Located":"Setup needed"}</Status></span>
+          </div>
+          <div className="setting-controls setting-component-path">
+            <input aria-label="Deshimmer Python executable" value={deshimmerPath} onChange={e=>setDeshimmerPath(e.target.value)} placeholder="Deshimmer environment python.exe"/>
+            <Button size="compact" variant="secondary" disabled={busy} onClick={()=>void act(async()=>{
+              const x=await response<{path:string|null}>("/api/settings/deshimmer/browse","POST");
+              if(x.path)setDeshimmerPath(x.path);
+            })}>Browse</Button>
+          </div>
+          <div className="setting-controls">
+            <Button size="compact" variant="primary" disabled={busy||!deshimmerPath.trim()} onClick={()=>void act(async()=>{
+              const x=await response<DeshimmerSettings>("/api/settings/deshimmer","PUT",{path:deshimmerPath});
+              setDeshimmer(x);setDeshimmerPath(x.configured_path);setNotice("Deshimmer API verified and connection saved.");
+            })}>Verify & save</Button>
+            <Button size="compact" variant="secondary" disabled={busy} onClick={()=>void act(async()=>{
+              const x=await response<{path:string|null}>("/api/settings/deshimmer/detect","POST");
+              if(x.path){setDeshimmerPath(x.path);setNotice("Deshimmer located. Verify & save to persist the connection.");}
+              else setNotice("Deshimmer not detected. Browse to the installed environment.");
+            })}>Detect</Button>
+          </div>
+          {deshimmer&&!deshimmer.resolved_path&&<p role="alert">{deshimmer.message}</p>}
           <AceServiceControls open={open&&showTools}/></>}
         </div>
         {notice&&<p role="status" className="song-save-notice">{notice}</p>}

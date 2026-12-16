@@ -48,7 +48,6 @@ class SectionImportTests(unittest.TestCase):
             "[Verse 0:50-1:30]",
             "[Chorus 0:20-0:10]",
             "[Chorus 0:20-0:40 Guitars:Expansive-Nowhere]",
-            "[Verse UnknownCue]",
             "[Chorus 0:15-0:45] extra text",
         ):
             with self.subTest(invalid=invalid):
@@ -101,7 +100,6 @@ class SectionImportTests(unittest.TestCase):
             "[Verse 0:00-0:20]\n[Chorus]",
             "[End]",
             "[Verse]\n[End]\n[Chorus]",
-            "[Unknown]",
         ):
             with self.subTest(content=content):
                 with self.assertRaises(ValueError):
@@ -130,6 +128,26 @@ class SectionImportTests(unittest.TestCase):
         self.assertEqual("The city keeps its secrets\nA quiet line",
                          adjusted["section_lyrics"][first_id])
         self.assertEqual(55.0, adjusted["sections"][0]["end_seconds"])
+
+    def test_custom_titles_and_categories_roundtrip(self):
+        source = "[The Reactor Awakens | category=Bridge 0:00-0:10]\n{Vocals.reverb:15@2s:smooth}\nA quiet line\n[Final Reckoning 0:10-0:20]"
+        initial = section_import.apply(self.project, source, "replace", 20)
+        self.project.update(initial)
+        rendered = section_import.render_tags(self.project)
+        self.assertIn("The Reactor Awakens | category=Bridge", rendered)
+        renamed = rendered.replace("The Reactor Awakens", "Reactor Prayer")
+        result = section_import.apply(self.project, renamed, "replace", 20)
+        ident = initial["sections"][0]["id"]
+        self.assertEqual(result["sections"][0]["id"], ident)
+        self.assertEqual(result["sections"][0]["kind"], "Reactor Prayer")
+        self.assertEqual(result["sections"][0]["category"], "Bridge")
+        self.assertEqual(result["section_lyrics"][ident], "A quiet line")
+        self.assertEqual(result["section_production"][ident], initial["section_production"][ident])
+
+    def test_unclassified_custom_untimed_title(self):
+        result = section_import.apply(self.project, "[Reactor Hum]\n[The Signal]", "replace", 20)
+        self.assertEqual([s["kind"] for s in result["sections"]], ["Reactor Hum", "The Signal"])
+        self.assertEqual(result["sections"][1]["start_seconds"], 10)
 
     def test_validate_json_spatial(self):
         raw=json.dumps([{

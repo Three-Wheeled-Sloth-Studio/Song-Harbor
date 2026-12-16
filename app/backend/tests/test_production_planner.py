@@ -193,6 +193,41 @@ class ProductionPlannerTests(unittest.TestCase):
                                 stereo_sources=[source],section_stems=[row,dict(row)])
         self.assertEqual(result["section_stem_count"],1)
 
+    def test_display_name_resolves_backing_vocals_without_ducking_them(self):
+        project = self.project()
+        project["section_production"] = {}
+        project["files"].append("Vocals_2.wav")
+        project["source_tracks"].append({"working_filename": "Vocals_2.wav",
+            "stem_alias": "Vocals_2", "display_name": "Backing Vocals"})
+        sources = [{"filename": name, "balanceDb": 0, "widthDb": -28,
+                    "correlation": .88, "hardPan": 0, "channels": 2, "rmsDbfs": -20}
+                   for name in project["files"]]
+        result = planner.generate(project, self.metrics(project), stereo_sources=sources,
+                                  spatial=80, dynamics=50)
+        roles = {row["alias"]: row for row in result["stem_roles"]}
+        self.assertEqual(roles["Vocals"]["role"], "lead-vocal")
+        self.assertEqual(roles["Vocals_2"]["role"], "backing-vocal")
+        self.assertEqual(roles["Vocals_2"]["display_name"], "Backing Vocals")
+        self.assertNotIn("Vocals_2.duck:", result["content"])
+        self.assertNotIn("Vocals.pan:", result["content"])
+        self.assertIn("Vocals.reverb:", result["content"])
+
+    def test_renamed_primary_alias_is_protected(self):
+        project = self.project()
+        project["section_production"] = {}
+        project["files"].append("Vocals_2.wav")
+        project["source_tracks"][0]["display_name"] = "Backing Vocals"
+        project["source_tracks"].append({"working_filename": "Vocals_2.wav",
+            "stem_alias": "Vocals_2", "display_name": "Vocals"})
+        sources = [{"filename": name, "balanceDb": 0, "widthDb": -28,
+                    "correlation": .88, "hardPan": 0, "channels": 2, "rmsDbfs": -20}
+                   for name in project["files"]]
+        result = planner.generate(project, self.metrics(project), stereo_sources=sources,
+                                  spatial=80, dynamics=50)
+        self.assertNotIn(".duck:", result["content"])
+        self.assertNotIn("Vocals_2.pan:", result["content"])
+        self.assertIn("Vocals_2.reverb:", result["content"])
+
     def test_authored_direction_from_explicit_notes_only(self):
         project=self.project()
         project["section_lyrics"][project["sections"][0]["id"]] = (

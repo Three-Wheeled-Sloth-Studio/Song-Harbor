@@ -24,7 +24,7 @@ SPLIT=re.compile(r"[\s._-]+")
 def infer_role(filename:str)->str|None:
     stem=Path(filename).stem.lower()
     # A qualified vocal label must win over the generic vocal token.
-    if re.search(r"(?<![a-z0-9])(?:backing|background)[\\s._-]+(?:vocals?|vox|voice)(?![a-z0-9])|(?<![a-z0-9])bgv(?![a-z0-9])", stem):
+    if re.search(r"(?<![a-z0-9])(?:backing|background)[\s._-]+(?:vocals?|vox|voice)(?![a-z0-9])|(?<![a-z0-9])bgv(?![a-z0-9])", stem):
         return "Backing_Vocals"
     # Demucs/Song Harbor names often use "(Vocals)_htdemucs_6s.wav".
     # Match role words as independent terms, never substrings of song titles
@@ -120,35 +120,45 @@ def channel_groups(manifest_bytes:bytes, uploaded_names:list[str])->list[dict[st
             for source,pair in groups.items()]
 
 
-def identity_tracks(filenames:list[str],title:str|None=None)->list[dict[str,str]]:
-    """Stable IDs and unique script-safe aliases, derived from source names.
+def classification(name: str) -> dict:
+    """Optional inferred category, independent of display name and script alias."""
+    normalized = re.sub(r"[._-]+", " ", Path(name).stem).casefold()
+    role = infer_role(name)
+    if role == "Backing_Vocals":
+        return {"instrument_category": "Vocals", "musical_role": "backing-vocal", "classification_origin": "inferred"}
+    extra = {"Strings": ("strings", "violin", "cello"), "Brass": ("brass", "trumpet", "trombone"),
+             "Synth": ("synth", "synthesizer", "pad"), "FX": ("fx", "effects")}
+    for category, words in extra.items():
+        if any(re.search(r"\b" + word + r"\b", normalized) for word in words):
+            role = category
+            break
+    return {"instrument_category": role, "musical_role": "lead-vocal" if role == "Vocals" and normalized.strip() in ("vocals", "vocal", "lead vocals", "lead vocal", "main vocals") else None,
+            "classification_origin": "inferred" if role else "unclassified"}
 
-    A future UI rename may change display_name and update section tokens,
-    but it must never mutate track_id or working WAV filename.
-    """
+
+def identity_tracks(filenames:list[str],title:str|None=None)->list[dict]:
+    """Preserve supplied names; derive executable aliases without classification."""
     if len(filenames)>MAX_TRACKS:raise ValueError("Maximum 64 stems")
     prefix=(title or guess_song_title(filenames)).strip()
     used:set[str]=set()
     items=[]
-    for index,item in enumerate(assign_tracks(filenames),start=1):
-        alias=item["stem_alias"]
-        if alias.startswith("Track") and alias[5:].isdigit():
-            raw=Path(item["original_filename"]).stem
-            if prefix and raw.casefold().startswith(prefix.casefold()):
-                raw=raw[len(prefix):].strip(" ._-")
-            # Remove common separators, numbers, and reserved effects punctuation.
-            candidate=re.sub(r"[^A-Za-z0-9_-]","_",raw).strip("_-")[:32]
-            if candidate and candidate[0].isalpha() and candidate.lower() not in (
-                    "all","master","reset") and not candidate.lower().startswith("track0"):
-                alias=candidate
+    for index,filename in enumerate(filenames,start=1):
+        name=Path(filename).stem
+        raw=name
+        # Strip only a recognized common song prefix, not instrument words.
+        if prefix and raw.casefold().startswith(prefix.casefold()) and len(raw)>len(prefix) and raw[len(prefix)] in " ._-":
+            raw=raw[len(prefix):].strip(" ._-")
+        demucs=re.fullmatch(r".*\(([A-Za-z][A-Za-z0-9_-]*)\)(?:_htdemucs[\w-]*)?",raw,re.I)
+        if demucs:raw=demucs.group(1)
+        alias=re.sub(r"[^A-Za-z0-9_-]+","_",raw).strip("_-")[:32]
+        if not alias or not alias[0].isalpha() or alias.casefold() in ("all","auto","master","reset","end"):
+            alias=f"Track{index:02d}"
         base=alias
         suffix=2
-        while alias.casefold() in used:
+        while alias.casefold() in used or any(alias.casefold()==a+s for a in used for s in ("-left","-right")) or any(a==alias.casefold()+s for a in used for s in ("-left","-right")):
             alias=f"{base[:26]}_{suffix}"
             suffix+=1
         used.add(alias.casefold())
-        item["stem_alias"]=alias
-        item["track_id"]=f"trk{index:04d}"
-        item["display_name"]=Path(item["original_filename"]).stem
-        items.append(item)
+        items.append({"original_filename":filename,"stem_alias":alias,"track_id":f"trk{index:04d}",
+                      "display_name":name,**classification(raw)})
     return items

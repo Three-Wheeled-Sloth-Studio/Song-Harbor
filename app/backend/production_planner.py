@@ -269,7 +269,7 @@ def generate(project: dict, metrics: list[dict], *, spatial: int = 65,
     for index, section in enumerate(sections):
         metric = by_id[section["id"]]
         existing = list(original.get(section["id"], []))
-        lower = section["kind"].lower()
+        lower = str(section.get("category") or "" if "category" in section else section["kind"]).casefold()
         is_peak = lower in ("chorus", "pre-chorus")
         is_break = lower in ("bridge", "instrumental", "outro")
         is_intro = lower == "intro"

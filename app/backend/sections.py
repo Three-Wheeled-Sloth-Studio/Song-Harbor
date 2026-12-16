@@ -41,8 +41,12 @@ def validate_sections(raw: list[dict[str, Any]], duration: float | None = None) 
         seen.add(ident)
         kind = item.get("kind")
         number = item.get("number")
-        if kind not in ALLOWED:
-            raise ValueError("Unsupported section kind")
+        if not isinstance(kind,str) or not kind.strip() or len(kind)>200 or any(c in kind for c in "[]\r\n{}"):
+            raise ValueError("Section title must be 1-200 characters without brackets, braces or line breaks")
+        kind=kind.strip()
+        category=item.get("category")
+        if category is not None and (not isinstance(category,str) or not category.strip() or len(category)>80 or any(c in category for c in "[]{}\r\n|")):
+            raise ValueError("Invalid section category")
         if number is not None and (type(number) is not int or number < 1 or number > 99):
             raise ValueError("Section number must be between 1 and 99")
         if kind == "End" and number is not None:
@@ -55,8 +59,12 @@ def validate_sections(raw: list[dict[str, Any]], duration: float | None = None) 
             raise ValueError("Section must have finite positive duration and nonnegative start")
         if duration is not None and end > duration + 0.005:
             raise ValueError("Section exceeds the source duration")
-        clean.append({"id": ident, "kind": kind, "number": number,
-                      "start_seconds": round(start, 3), "end_seconds": round(end, 3)})
+        row={"id": ident, "kind": kind, "number": number,
+             "start_seconds": round(start, 3), "end_seconds": round(end, 3)}
+        if "category" in item:
+            row["category"]=category.strip() if category else None
+            row["classification_origin"]=item.get("classification_origin") or "author"
+        clean.append(row)
     clean.sort(key=lambda s: (s["start_seconds"], s["end_seconds"]))
     for previous, current in zip(clean, clean[1:]):
         if current["start_seconds"] < previous["end_seconds"] - 0.001:
@@ -70,6 +78,12 @@ def display_tag(section: dict[str, Any]) -> str:
     return f"[{label} {seconds_to_stamp(section['start_seconds'])}-{seconds_to_stamp(section['end_seconds'])}]"
 
 def parse_tag(tag: str) -> dict[str, Any]:
+    from production_cues import parse_cue
+    cue=parse_cue(tag.strip())
+    return validate_sections([cue["section"]])[0]
+
+# Legacy tag regex retained for compatibility with external consumers.
+def _legacy_parse_tag(tag: str) -> dict[str, Any]:
     match = TAG_RE.fullmatch(tag.strip())
     if not match:
         raise ValueError("Use [Chorus 1:15-1:45] or a supported plain section tag")

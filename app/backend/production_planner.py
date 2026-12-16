@@ -203,7 +203,18 @@ def generate(project: dict, metrics: list[dict], *, spatial: int = 65,
     # Display names describe current musical roles; aliases are executable IDs.
     labels = {row.get("stem_alias"): row.get("display_name") or row.get("stem_alias")
               for row in project.get("source_tracks", [])}
+    identities = {row.get("stem_alias"): row for row in project.get("source_tracks", [])}
     def role(alias: str) -> str:
+        identity = identities.get(alias, {})
+        if "instrument_category" in identity:
+            category = str(identity.get("instrument_category") or "").casefold()
+            if category == "vocals":
+                value = identity.get("musical_role")
+                return value if value in ("lead-vocal", "backing-vocal") else "unresolved-vocal"
+            if category:
+                return category
+            # Unclassified tracks retain identity; avoid guessing a musical role.
+            return "unclassified"
         name = str(labels.get(alias) or alias).casefold().replace("_", " ").replace("-", " ")
         words = name.split()
         if "vocal" in name or "choir" in name:
@@ -217,7 +228,7 @@ def generate(project: dict, metrics: list[dict], *, spatial: int = 65,
     leads = [alias for alias in parents if roles[alias] == "lead-vocal"]
     lead_alias = leads[0] if len(leads) == 1 else None
     protected_aliases = {alias.casefold() for alias in parents
-                         if roles[alias] in ("lead-vocal", "unresolved-vocal", "bass", "drums")}
+                         if roles[alias] in ("lead-vocal", "unresolved-vocal", "bass", "drums", "unclassified")}
     # The current duck detector is keyed to canonical Vocals, not an arbitrary lead.
     # Never duck a vocal-class stem; disable automatic duck when the key is ambiguous.
     # Multiple independently recorded stems are the preferred source of
@@ -226,7 +237,7 @@ def generate(project: dict, metrics: list[dict], *, spatial: int = 65,
     # Explicit backing vocal textures remain eligible for spatial treatment.
     candidates = sorted(
         (alias for alias in parents if alias.casefold() not in protected_aliases),
-        key=lambda name: (priority.index(name.casefold()) if name.casefold() in priority else len(priority),
+        key=lambda name: (priority.index(roles[name]) if roles[name] in priority else len(priority),
                           name.casefold()),
     )
     eligible = []
@@ -474,8 +485,10 @@ def generate(project: dict, metrics: list[dict], *, spatial: int = 65,
             return alias, evidence or {}
 
         lead_role = active_role(lead_alias.casefold()) if lead_alias else None
-        drum_role = active_role("drums")
-        bass_role = active_role("bass")
+        drum_aliases = [a for a in parents if roles[a] == "drums"]
+        bass_aliases = [a for a in parents if roles[a] == "bass"]
+        drum_role = active_role(drum_aliases[0].casefold()) if len(drum_aliases) == 1 else None
+        bass_role = active_role(bass_aliases[0].casefold()) if len(bass_aliases) == 1 else None
         if lead_role and spatial >= 35:
             alias, _ = lead_role
             # Reverb is a depth change, not a gain hike. Keep words forward
@@ -558,7 +571,7 @@ def generate(project: dict, metrics: list[dict], *, spatial: int = 65,
     return {
         "profile": PROFILE, "content": content, "suggestions": added,
         "notes": notes, "source": "current-saved-section-text-plus-client-measured-mix",
-        "stem_roles": [{"alias": alias, "display_name": labels.get(alias) or alias, "role": roles[alias]} for alias in parents],
+        "stem_roles": [{"alias": alias, "display_name": labels.get(alias) or alias, "role": roles[alias], "instrument_category": identities.get(alias, {}).get("instrument_category"), "classification_origin": identities.get(alias, {}).get("classification_origin")} for alias in parents],
         "analysis_kind": "reviewed-context-v4", "stereo_sources": source_profiles,
         "reviewed_sections": sum(key in {x["id"] for x in sections} for key in reviewed_context),
         "section_stem_count": len(scoped),

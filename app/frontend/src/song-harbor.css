@@ -1305,3 +1305,6 @@ input[type=range]:focus-visible,.track-toggle:focus-visible{outline:2px solid #8
   .song-production-planner .setting-controls{grid-template-columns:minmax(0,1fr)}
   .song-floating-tool:has(.song-production-planner){min-height:0;max-height:calc(100dvh - 75px)}
 }
+
+/* Blocking ACE failures sit beside the operation and use the shared error treatment. */
+.song-ace-error{margin:0;overflow-wrap:anywhere;min-width:0}

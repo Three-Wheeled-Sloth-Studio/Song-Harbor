@@ -12,7 +12,7 @@ try{
   const page=await browser.newPage();
   const errors=[];
   page.on("pageerror",error=>errors.push(error.message));
-  let state="installed_stopped",starts=0,initializes=0,loaded=null,legoSupported=true;
+  let state="installed_stopped",starts=0,initializes=0,loaded=null,legoSupported=true,submissions=0;
   function runtime(){
     return {status:state.startsWith("running")?"connected":"unavailable",
       ready:state==="running_ready",loaded_model:loaded,
@@ -38,7 +38,13 @@ try{
       const requested=route.request().postDataJSON().model;
       assert.equal(requested,initializes===0?"acestep-v15-base":"acestep-v15-turbo");
       initializes++;loaded=requested;state="running_ready";json=service();
-    }else if(path==="/api/projects/qa/ace/candidates")json={candidates:[]};
+    }else if(path==="/api/projects/qa/ace/candidates"){
+      if(route.request().method()==="POST"){
+        submissions++;assert.equal(route.request().postDataJSON().prompt,"dark orchestral");
+        if(submissions===1){status=409;json={detail:"Project original recording is unavailable"};}
+        else{status=422;json={detail:[{loc:["body","seed"],msg:"Invalid seed"}]};}
+      }else json={candidates:[]};
+    }
     else throw Error("Unexpected API request "+path);
     await route.fulfill({status,json});
   });
@@ -97,7 +103,16 @@ try{
   await dialog.getByRole("button",{name:"Turbo ready for Cover; manage service"}).waitFor({timeout:12000});
   assert.equal(await dialog.getByRole("button",{name:"Generate experimental Cover"}).isEnabled(),true);
   assert.equal(await dialog.getByLabel("Direction").inputValue(),"dark orchestral");
-  assert.equal(starts,2);assert.equal(initializes,2);
+  const cover=dialog.getByRole("button",{name:"Generate experimental Cover"});
+  await cover.click();
+  const blocked=dialog.getByRole("alert").filter({hasText:"ERROR: Project original recording is unavailable"});
+  await blocked.waitFor();
+  assert.match(await blocked.getAttribute("class"),/error-message/);
+  assert.equal(await cover.isEnabled(),true);
+  await cover.click();
+  await dialog.getByRole("alert").filter({hasText:"ERROR: seed: Invalid seed"}).waitFor();
+  assert.equal(await dialog.getByLabel("Direction").inputValue(),"dark orchestral");
+  assert.equal(starts,2);assert.equal(initializes,2);assert.equal(submissions,2);
   assert.deepEqual(errors,[]);
   console.log("PASS: ACE status alert opens inline recovery, handles failure and retry, checks method-specific readiness, switches models both ways, and restores generation without dialog reload");
 }finally{

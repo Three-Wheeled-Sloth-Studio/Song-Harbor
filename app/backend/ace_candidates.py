@@ -53,7 +53,7 @@ def validate_generation(project: dict[str, Any], from_section_id: str,
     selection = resolve_sections(sections, identifiers.index(from_section_id),
                                  identifiers.index(to_section_id), duration, before, after)
     if selection.context.duration > MAX_CONTEXT_SECONDS:
-        raise ValueError("Reference context must not exceed four minutes")
+        raise ValueError("Reference context must not exceed four minutes. Select fewer sections or reduce context padding")
     if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 2000:
         raise ValueError("An accompaniment prompt of 1-2000 characters is required")
     available = next((m for m in capabilities.get("models", []) if m["name"] == model), None)
@@ -131,23 +131,72 @@ def ffmpeg_extract(ffmpeg: str, source: Path, destination: Path,
         raise AceError("Failed to prepare bounded ACE audio interval") from exc
 
 
-def create_candidate(project: dict[str, Any], project_folder: Path, source_audio: Path,
+def render_backing_context(ffmpeg: str, inputs: list[tuple[Path, float, str, float]],
+                           destination: Path, start_sample: int, end_sample: int,
+                           rate: int = 48000) -> None:
+    """Render the selected interval from project-routed stereo/mono stems."""
+    if not inputs or start_sample < 0 or end_sample <= start_sample:
+        raise ValueError("Select a nonempty audible backing interval")
+    command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    filters = []
+    for index, (path, gain, channel, start) in enumerate(inputs):
+        if not path.is_file() or not math.isfinite(gain) or not 0 < gain <= 2:
+            raise ValueError("Backing contains a missing or invalid stem")
+        if not math.isfinite(start) or start < 0 or channel not in ("left", "right", "stereo"):
+            raise ValueError("Backing contains invalid track routing")
+        command.extend(["-i", str(path)])
+        pan = {"left": "pan=stereo|c0=c0|c1=0*c0",
+               "right": "pan=stereo|c0=0*c0|c1=c0",
+               "stereo": "aformat=channel_layouts=stereo"}[channel]
+        delay = f",adelay={round(start * rate)}S:all=1" if start else ""
+        filters.append(f"[{index}:a:0]aresample={rate},{pan},volume={gain:.9f}{delay},"
+                       f"apad,atrim=end_sample={end_sample}[s{index}]")
+    links = "".join(f"[s{index}]" for index in range(len(inputs)))
+    filters.append(f"{links}amix=inputs={len(inputs)}:duration=longest:dropout_transition=0:normalize=0,"
+                   f"atrim=start_sample={start_sample}:end_sample={end_sample},asetpts=PTS-STARTPTS,"
+                   "alimiter=limit=0.98:level=0:latency=1[mix]")
+    command.extend(["-filter_complex", ";".join(filters), "-map", "[mix]", "-ac", "2",
+                    "-ar", str(rate), "-c:a", "pcm_s24le", str(destination)])
+    try:
+        subprocess.run(command, check=True, capture_output=True, timeout=180,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        destination.unlink(missing_ok=True)
+        raise AceError("Could not render accompaniment backing from the project stems. Check FFmpeg and routed audio files") from exc
+
+
+def create_candidate(project: dict[str, Any], project_folder: Path, source_audio: Path | None,
                      from_id: str, to_id: str, before: float, after: float,
                      model: str, prompt: str, task_type: str, capabilities: dict[str, Any],
-                     ffmpeg: str, seed: int = 150719) -> dict[str, Any]:
+                     ffmpeg: str, seed: int = 150719, *,
+                     backing_inputs: list[tuple[Path, float, str, float]] | None = None) -> dict[str, Any]:
     """Prepare source context and metadata, but do not submit or alter tracks."""
     if not isinstance(seed, int) or isinstance(seed, bool) or not 0 <= seed <= 2**32 - 1:
         raise ValueError("Seed must be a non-negative 32-bit integer")
     selection, samples = validate_generation(project, from_id, to_id, before, after,
                                                model, prompt, task_type, capabilities)
-    if not source_audio.is_file() or source_audio.resolve().parent != project_folder.resolve():
+    if backing_inputs is not None:
+        if not backing_inputs:
+            raise ValueError("No audible project stems are available. Unmute a backing track and retry")
+        if any(not path.is_file() or not path.resolve().is_relative_to(project_folder.resolve())
+               for path, _, _, _ in backing_inputs):
+            raise ValueError("A routed backing stem is missing or outside the project")
+    elif source_audio is None or not source_audio.is_file() or source_audio.resolve().parent != project_folder.resolve():
         raise ValueError("Source audio must be a project-owned original recording")
     candidate_id = uuid.uuid4().hex
     directory = candidate_directory(project_folder, candidate_id)
     directory.mkdir(parents=True, exist_ok=False)
     try:
-        ffmpeg_extract(ffmpeg, source_audio, directory / "context.wav",
-                       samples["context_start"], samples["context_end"])
+        context = directory / "context.wav"
+        if backing_inputs is not None:
+            render_backing_context(ffmpeg, backing_inputs, context,
+                                   samples["context_start"], samples["context_end"])
+            fingerprint_source = context
+        else:
+            assert source_audio is not None
+            ffmpeg_extract(ffmpeg, source_audio, context,
+                           samples["context_start"], samples["context_end"])
+            fingerprint_source = source_audio
         record = {"candidate_id": candidate_id, "project_id": project["id"],
                   "state": "prepared", "engine": "ace-step", "model": model,
                   "task_type": task_type, "prompt": prompt.strip(), "seed": seed,
@@ -155,10 +204,15 @@ def create_candidate(project: dict[str, Any], project_folder: Path, source_audio
                   "samples": samples, "sample_rate_hz": 48000,
                   "target_start_seconds": selection.target.start,
                   "target_end_seconds": selection.target.end,
-                  "source_fingerprint": source_fingerprint(project, source_audio),
+                  "source_fingerprint": source_fingerprint(project, fingerprint_source),
+                  "backing_kind": "project-stems" if backing_inputs is not None else "original-recording",
                   "context_file": "context.wav", "variants": [],
                   "isolation": "native-unverified" if task_type == "lego"
                                else "cover-mix-not-isolated"}
+        if backing_inputs is not None:
+            record["backing_inputs"] = [{"file": str(path.resolve().relative_to(project_folder.resolve())),
+                                          "gain": gain, "channel": channel, "start_seconds": start}
+                                         for path, gain, channel, start in backing_inputs]
         save_record(directory, record)
         return record
     except Exception:

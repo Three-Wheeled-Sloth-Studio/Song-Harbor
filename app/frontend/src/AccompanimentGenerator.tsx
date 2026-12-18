@@ -7,6 +7,7 @@ type Candidate={candidate_id:string;state:string;error?:string;target_start_seco
 type ImportResult={project:unknown;job:unknown};
 type Props={jobId:string;sections:SongSection[];engine:SharedClockAudition|null;
  sourceTracks?:{track_id:string;display_name:string;working_filename:string}[];
+ mixStems?:{filename:string;gain:number;mute:boolean;solo:boolean}[];
   playing:boolean;position:number;onSeek:(time:number)=>void;onPlay:()=>Promise<void>;
   onPause:()=>void;onInserted:(result:ImportResult)=>void;saveProject:()=>Promise<boolean>;
   onError:(message:string)=>void};
@@ -22,12 +23,20 @@ function sectionLabel(section:SongSection):string{
 }
 async function jsonResponse<T>(url:string,init?:RequestInit):Promise<T>{
   const response=await fetch(url,init);
-  const data=await response.json() as T & {detail?:string};
-  if(!response.ok)throw Error(data.detail||"ACE request failed");
+  const data=await response.json().catch(()=>null) as (T & {detail?:unknown})|null;
+  if(!response.ok){
+    const detail=data?.detail;
+    const message=typeof detail==="string"?detail:Array.isArray(detail)?detail.map(item=>{
+      const field=Array.isArray(item?.loc)?item.loc.filter((part:unknown)=>part!=="body").join("."):"";
+      return (field?field+": ":"")+(typeof item?.msg==="string"?item.msg:"Invalid value");
+    }).join("; "):"";
+    throw Error(message||"ACE request failed (HTTP "+response.status+")");
+  }
+  if(data===null)throw Error("ACE returned an invalid response");
   return data;
 }
 
-export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],playing,position,onSeek,onPlay,onPause,onInserted,saveProject,onError}:Props){
+export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],mixStems,playing,position,onSeek,onPlay,onPause,onInserted,saveProject,onError}:Props){
   const [fromId,setFromId]=useState("");
   const [toId,setToId]=useState("");
   const [before,setBefore]=useState(15);
@@ -99,15 +108,16 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
   const currentModel=readiness.requiredModel;
   const backingHumBlocked=mode==="lego"&&instrument==="backing_vocals";
   const ready=readiness.ready&&!backingHumBlocked;
+  const generationActive=!!candidate&&["prepared","generating","processing"].includes(candidate.state);
   const audioUrl=candidate?base+"/"+candidate.candidate_id+"/audio":null;
   async function generate(){
-    if(!validRange||!ready)return;
+    if(!validRange||!ready||busy||generationActive)return;
     setBusy(true);setError("");setNotice("");
     try{
       engine?.clearCandidatePreview();
       const body={from_section_id:fromId,to_section_id:toId,context_before:before,context_after:after,
                   prompt,model:currentModel,task_type:mode,operation:"add",instrument:mode==="lego"?instrument:"",vocal_phrase:mode==="lego"&&instrument==="backing_vocals"?vocalPhrase:"",seed:Number(seed),
-                  bpm:bpm.trim()?Number(bpm):null,key};
+                  bpm:bpm.trim()?Number(bpm):null,key,mix_stems:mixStems};
       const result=await jsonResponse<Candidate>(base,{method:"POST",headers:{"Content-Type":"application/json"},
                                                        body:JSON.stringify(body)});
       setCandidate(result);
@@ -225,14 +235,15 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
     <div style={{display:"flex",flexDirection:"column",gap:"0.25rem",width:"100%",minWidth:0}}>
       <label htmlFor="ace-accompaniment-direction">Direction</label>
       <textarea id="ace-accompaniment-direction" rows={4} style={{display:"block",width:"100%",minWidth:0,boxSizing:"border-box",resize:"vertical"}}
-        value={prompt} placeholder="Instrument, musical role, mood, and constraints"
+        value={prompt} maxLength={2000} placeholder="Instrument, musical role, mood, and constraints"
         onChange={e=>setPrompt(e.target.value)}/>
     </div>
     {!readiness.ready&&<div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}><small role="status">{readiness.message}</small><button type="button" onClick={openControls}>Manage ACE</button></div>}
-    <button type="button" disabled={!ready||!validRange||!prompt.trim()||(mode==="lego"&&instrument==="backing_vocals"&&!vocalPhrase.trim())||busy} onClick={()=>void generate()}>{busy?"Working...":mode==="lego"?(instrument==="backing_vocals"?"Generate experimental hum":"Generate Lego instrument"):"Generate experimental Cover"}</button>
+    <button type="button" disabled={!ready||!validRange||!prompt.trim()||(mode==="lego"&&instrument==="backing_vocals"&&!vocalPhrase.trim())||busy||generationActive} onClick={()=>void generate()}>{busy?"Working...":mode==="lego"?(instrument==="backing_vocals"?"Generate experimental hum":"Generate Lego instrument"):"Generate experimental Cover"}</button>
+    {error&&<div className="error-message song-ace-error" role="alert"><strong>ERROR: </strong>{error.replace(/^ERROR:\s*/i,"")}</div>}
     {candidate&&<section style={{display:"grid",gap:"0.45rem"}}>
       <strong>Candidate: {candidate.state}</strong>
-      {candidate.error&&<small role="alert">{candidate.error}</small>}
+      {candidate.error&&<div className="error-message song-ace-error" role="alert"><strong>ERROR: </strong>{candidate.error.replace(/^ERROR:\s*/i,"")}<small style={{display:"block"}}>No accompaniment was inserted. {candidate.state==="review_required"?"Preview and check isolation before accepting.":"Correct the issue and retry, or recover preserved audio if available."}</small></div>}
       {candidate.task_type==="lego"&&["ready","review_required"].includes(candidate.state)&&<small>
         Isolation: {candidate.source_similarity?.status==="not_detected"?"No direct source duplication detected":candidate.source_similarity?.status==="suspected_source_leakage"?"Source audio detected in generated track":"Not checked"}
         {" "}<button type="button" disabled={busy} onClick={()=>void checkIsolation()}>Check isolation</button>
@@ -303,6 +314,5 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
       </div>
     </div>}
     {notice&&<small role="status">{notice}</small>}
-    {error&&<small role="alert">{error}</small>}
   </div>;
 }

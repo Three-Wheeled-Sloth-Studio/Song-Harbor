@@ -1,5 +1,8 @@
 """ACE candidate tests without an ACE process or external audio tools."""
 import tempfile
+import shutil
+import wave
+import struct
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -9,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ace_adapter import AceError, AudioRange, Selection
 from ace_candidates import (candidate_directory, create_candidate,
                             load_record, sample_bounds, validate_generation,
-                            crop_generated_candidate)
+                            crop_generated_candidate, render_backing_context)
 
 
 class CandidateTests(unittest.TestCase):
@@ -73,6 +76,51 @@ class CandidateTests(unittest.TestCase):
             self.assertEqual(load_record(folder, result["candidate_id"]), result)
             self.assertEqual(self.project["files"], ["01 (Vocals).wav"])
             self.assertEqual(original.read_bytes(), b"unchanged source")
+
+    def test_imported_tracks_context_needs_no_original_mix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            stem = folder / "stems" / "strings.wav"
+            stem.parent.mkdir()
+            stem.write_bytes(b"unchanged stem")
+            backing = [(stem, 0.5, "stereo", 0.0)]
+            def render(ffmpeg, inputs, destination, start, end):
+                self.assertEqual(inputs, backing)
+                self.assertEqual(start, round(71.719 * 48000))
+                self.assertEqual(end, round(82.402 * 48000))
+                destination.write_bytes(b"rendered backing")
+            with patch("ace_candidates.render_backing_context", side_effect=render):
+                result = create_candidate(self.project, folder, None, self.b, self.b,
+                                          0, 0, "acestep-v15-turbo", "Cello",
+                                          "cover", self.models, "ffmpeg", backing_inputs=backing)
+            self.assertEqual(result["backing_kind"], "project-stems")
+            self.assertEqual(result["backing_inputs"][0]["gain"], 0.5)
+            self.assertEqual(stem.read_bytes(), b"unchanged stem")
+            self.assertFalse((folder / "source.wav").exists())
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg unavailable")
+    def test_live_backing_render_exact_interval_split_channels_and_offset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            left, right, target = (folder / name for name in ("left.wav", "right.wav", "context.wav"))
+            for path, level in ((left, 1000), (right, 2000)):
+                with wave.open(str(path), "wb") as out:
+                    out.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+                    out.writeframes(struct.pack("<h", level) * 48000)
+            render_backing_context(shutil.which("ffmpeg"),
+                                   [(left, 1.0, "left", 0.0), (right, 0.5, "right", 0.25)],
+                                   target, 4800, 28800)
+            # FFmpeg emits extended PCM WAV; decode to raw signed 16-bit for assertions.
+            import subprocess
+            raw = subprocess.check_output([shutil.which("ffmpeg"), "-v", "error", "-i",
+                                           str(target), "-f", "s16le", "-"])
+            self.assertEqual(len(raw), 24000 * 4)
+            before = struct.unpack_from("<hh", raw, 1000 * 4)
+            after = struct.unpack_from("<hh", raw, 12000 * 4)
+            self.assertAlmostEqual(before[0], 1000, delta=3)
+            self.assertAlmostEqual(before[1], 0, delta=3)
+            self.assertAlmostEqual(after[0], 1000, delta=3)
+            self.assertAlmostEqual(after[1], 1000, delta=3)
 
     def test_target_crop_is_context_relative(self):
         with tempfile.TemporaryDirectory() as tmp:

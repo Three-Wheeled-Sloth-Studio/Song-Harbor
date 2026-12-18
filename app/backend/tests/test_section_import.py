@@ -130,6 +130,8 @@ class SectionImportTests(unittest.TestCase):
         self.assertEqual(55.0, adjusted["sections"][0]["end_seconds"])
 
     def test_custom_titles_and_categories_roundtrip(self):
+        # Executable production cues require a real project alias to resolve.
+        self.project["files"] = ["song_(Vocals).wav"]
         source = "[The Reactor Awakens | category=Bridge 0:00-0:10]\n{Vocals.reverb:15@2s:smooth}\nA quiet line\n[Final Reckoning 0:10-0:20]"
         initial = section_import.apply(self.project, source, "replace", 20)
         self.project.update(initial)

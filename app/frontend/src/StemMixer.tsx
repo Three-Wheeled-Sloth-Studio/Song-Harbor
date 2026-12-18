@@ -1753,6 +1753,7 @@ export function StemMixer({ jobId, files, expectedDuration, onMissingFfmpeg, sav
           }}}/>}
         {tool==="accompaniment"&&<AccompanimentGenerator jobId={jobId} sections={timelineSections}
           sourceTracks={trackIdentities.map(t=>({track_id:t.track_id,display_name:t.display_name,working_filename:t.working_filename}))}
+          mixStems={stems.map(s=>({filename:s.filename,gain:s.gain/100,mute:s.mute,solo:s.solo}))}
           engine={audio.current} playing={playing} position={position} onSeek={seek}
           onPlay={togglePlayback} onPause={stop} onInserted={({project,job})=>onTrackAdded?.(project,job)}
           saveProject={saveProject} onError={setError}/>}

@@ -4228,6 +4228,7 @@ class AceCandidateRequest(BaseModel):
     instrument: str = Field(default="", max_length=32)
     vocal_phrase: str = Field(default="", max_length=200)
     operation: str = Field(default="add", pattern="^(add|replace)$")
+    mix_stems: list[StemMixSetting] | None = Field(default=None, min_length=1, max_length=64)
 
 
 @app.get("/api/ace/discovery")
@@ -4235,14 +4236,17 @@ def ace_discovery() -> dict[str, Any]:
     return ace_adapter.AceClient().discover()
 
 
-def _ace_project(ident: str) -> tuple[dict[str, Any], Path, Path]:
+def _ace_project(ident: str) -> tuple[dict[str, Any], Path, Path | None]:
     project = projects.read_project(DATA_ROOT, ident)
     folder = DATA_ROOT / "jobs" / ident
     if not project:
         raise HTTPException(404, "Song Harbor project not found")
     original = folder / str(project.get("source_filename") or "")
-    if not original.is_file() or original.resolve().parent != folder.resolve():
-        raise HTTPException(409, "Project original recording is unavailable")
+    # For multi-track imports, source_filename identifies the first individual
+    # original upload, NOT a full-song backing recording. Project/candidate
+    # lookup also must not depend on any particular audio source existing.
+    if project.get("imported_tracks") or not original.is_file() or original.resolve().parent != folder.resolve():
+        original = None
     return project, folder, original
 
 
@@ -4354,15 +4358,22 @@ def prepare_ace_candidate(ident: str, body: AceCandidateRequest,
                 raise ValueError("Native Lego requires ACE Base")
         elif body.model != "acestep-v15-turbo":
             raise ValueError("Experimental Cover requires ACE Turbo")
+        backing = None
+        if original is None:
+            settings = body.mix_stems if body.mix_stems is not None else [StemMixSetting(**row) for row in project.get("stems", [])]
+            validate_mix(project, settings)
+            backing = [entry for entry in track_routing.audio_inputs(DATA_ROOT, project, settings) if entry[1] > 0]
+            if not backing:
+                raise ValueError("No audible project stems. Unmute a backing track and retry")
         record = ace_candidates.create_candidate(
             project, folder, original, body.from_section_id, body.to_section_id,
             body.context_before, body.context_after, body.model, body.prompt,
-            body.task_type, capabilities, dependency_tool("ffmpeg"), body.seed)
+            body.task_type, capabilities, dependency_tool("ffmpeg"), body.seed, backing_inputs=backing)
         record["instrument"] = body.instrument if body.task_type == "lego" else ""
         record["vocal_phrase"] = body.vocal_phrase.strip() if body.task_type == "lego" and body.instrument == "backing_vocals" else ""
         record["operation"] = "add"
         ace_candidates.save_record(ace_candidates.candidate_directory(folder, record["candidate_id"]), record)
-    except (ValueError, OSError, ace_adapter.AceError) as exc:
+    except (ValueError, OSError, RuntimeError, ace_adapter.AceError) as exc:
         raise HTTPException(400, str(exc)) from exc
     threading.Thread(target=_run_ace_candidate,
                      args=(folder, record["candidate_id"], body.bpm, body.key),

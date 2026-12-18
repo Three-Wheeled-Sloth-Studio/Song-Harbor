@@ -2,11 +2,12 @@ import {useEffect,useRef,useState} from "react";
 import type {SongSection} from "./SectionEditor";
 import type {SharedClockAudition} from "./SharedClockAudition";
 
-type Runtime={status:string;ready?:boolean;loaded_model?:string|null;models?:{name:string;validated_tasks?:string[];reported_tasks?:string[];loaded?:boolean}[]};
+import {useAceGenerationContext} from "./AceGenerationContext";
 type Candidate={candidate_id:string;state:string;error?:string;target_start_seconds:number;target_end_seconds:number;model:string;isolation:string;prompt:string;seed:number;task_type?:string;instrument?:string;operation?:string;source_similarity?:{status:string;correlations?:number[];reason?:string};};
 type ImportResult={project:unknown;job:unknown};
 type Props={jobId:string;sections:SongSection[];engine:SharedClockAudition|null;
  sourceTracks?:{track_id:string;display_name:string;working_filename:string}[];
+ mixStems?:{filename:string;gain:number;mute:boolean;solo:boolean}[];
   playing:boolean;position:number;onSeek:(time:number)=>void;onPlay:()=>Promise<void>;
   onPause:()=>void;onInserted:(result:ImportResult)=>void;saveProject:()=>Promise<boolean>;
   onError:(message:string)=>void};
@@ -22,19 +23,27 @@ function sectionLabel(section:SongSection):string{
 }
 async function jsonResponse<T>(url:string,init?:RequestInit):Promise<T>{
   const response=await fetch(url,init);
-  const data=await response.json() as T & {detail?:string};
-  if(!response.ok)throw Error(data.detail||"ACE request failed");
+  const data=await response.json().catch(()=>null) as (T & {detail?:unknown})|null;
+  if(!response.ok){
+    const detail=data?.detail;
+    const message=typeof detail==="string"?detail:Array.isArray(detail)?detail.map(item=>{
+      const field=Array.isArray(item?.loc)?item.loc.filter((part:unknown)=>part!=="body").join("."):"";
+      return (field?field+": ":"")+(typeof item?.msg==="string"?item.msg:"Invalid value");
+    }).join("; "):"";
+    throw Error(message||"ACE request failed (HTTP "+response.status+")");
+  }
+  if(data===null)throw Error("ACE returned an invalid response");
   return data;
 }
 
-export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],playing,position,onSeek,onPlay,onPause,onInserted,saveProject,onError}:Props){
+export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],mixStems,playing,position,onSeek,onPlay,onPause,onInserted,saveProject,onError}:Props){
   const [fromId,setFromId]=useState("");
   const [toId,setToId]=useState("");
   const [before,setBefore]=useState(15);
   const [after,setAfter]=useState(0);
   const [preRoll,setPreRoll]=useState(5);
   const [prompt,setPrompt]=useState("");
-  const [mode,setMode]=useState<"lego"|"cover">("lego");
+  const {mode,setMode,readiness,openControls}=useAceGenerationContext();
   const [instrument,setInstrument]=useState("strings");
   const [vocalPhrase,setVocalPhrase]=useState("Mmm, mmm, mmm");
   const [alias,setAlias]=useState("Accompaniment");
@@ -43,7 +52,6 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
   const [bpm,setBpm]=useState("");
   const [key,setKey]=useState("");
   const [seed,setSeed]=useState("150719");
-  const [runtime,setRuntime]=useState<Runtime|null>(null);
   const [candidate,setCandidate]=useState<Candidate|null>(null);
   const [history,setHistory]=useState<Candidate[]>([]);
   const [busy,setBusy]=useState(false);
@@ -70,15 +78,7 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
     setFromId(v=>sections.some(s=>s.id===v)?v:sections[0].id);
     setToId(v=>sections.some((s,i)=>s.id===v&&i>=sections.findIndex(item=>item.id===fromId))?v:sections[0].id);
   },[sections]);
-  useEffect(()=>{
-    let mounted=true;
-    const refresh=()=>{void jsonResponse<Runtime>("/api/ace/discovery")
-      .then(value=>{if(mounted)setRuntime(value);})
-      .catch(e=>{if(mounted)setError(String(e));});};
-    refresh();
-    const timer=window.setInterval(refresh,5000);
-    return()=>{mounted=false;window.clearInterval(timer);engine?.clearCandidatePreview();};
-  },[jobId]);
+  useEffect(()=>()=>engine?.clearCandidatePreview(),[jobId]);
   useEffect(()=>{
     if(!candidate||candidate.state==="ready"||candidate.state==="failed"||candidate.state==="review_required")return;
     let active=true;
@@ -105,20 +105,19 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
   const toIndex=sections.findIndex(s=>s.id===toId);
   const previewProgress=candidate?Math.max(0,Math.min(100,100*(position-candidate.target_start_seconds)/Math.max(.001,candidate.target_end_seconds-candidate.target_start_seconds))):0;
   const validRange=fromIndex>=0&&toIndex>=fromIndex;
-  const currentModel=mode==="lego"?"acestep-v15-base":"acestep-v15-turbo";
-  const modelReady=!!runtime?.ready&&runtime.loaded_model===currentModel;
-  const legoSupported=runtime?.models?.some(m=>m.name==="acestep-v15-base"&&m.reported_tasks?.includes("lego"));
+  const currentModel=readiness.requiredModel;
   const backingHumBlocked=mode==="lego"&&instrument==="backing_vocals";
-  const ready=modelReady&&(mode==="cover"||!!legoSupported)&&!backingHumBlocked;
+  const ready=readiness.ready&&!backingHumBlocked;
+  const generationActive=!!candidate&&["prepared","generating","processing"].includes(candidate.state);
   const audioUrl=candidate?base+"/"+candidate.candidate_id+"/audio":null;
   async function generate(){
-    if(!validRange||!ready)return;
+    if(!validRange||!ready||busy||generationActive)return;
     setBusy(true);setError("");setNotice("");
     try{
       engine?.clearCandidatePreview();
       const body={from_section_id:fromId,to_section_id:toId,context_before:before,context_after:after,
                   prompt,model:currentModel,task_type:mode,operation:"add",instrument:mode==="lego"?instrument:"",vocal_phrase:mode==="lego"&&instrument==="backing_vocals"?vocalPhrase:"",seed:Number(seed),
-                  bpm:bpm.trim()?Number(bpm):null,key};
+                  bpm:bpm.trim()?Number(bpm):null,key,mix_stems:mixStems};
       const result=await jsonResponse<Candidate>(base,{method:"POST",headers:{"Content-Type":"application/json"},
                                                        body:JSON.stringify(body)});
       setCandidate(result);
@@ -236,13 +235,15 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
     <div style={{display:"flex",flexDirection:"column",gap:"0.25rem",width:"100%",minWidth:0}}>
       <label htmlFor="ace-accompaniment-direction">Direction</label>
       <textarea id="ace-accompaniment-direction" rows={4} style={{display:"block",width:"100%",minWidth:0,boxSizing:"border-box",resize:"vertical"}}
-        value={prompt} placeholder="Instrument, musical role, mood, and constraints"
+        value={prompt} maxLength={2000} placeholder="Instrument, musical role, mood, and constraints"
         onChange={e=>setPrompt(e.target.value)}/>
     </div>
-    <button type="button" disabled={!ready||!validRange||!prompt.trim()||(mode==="lego"&&instrument==="backing_vocals"&&!vocalPhrase.trim())||busy} onClick={()=>void generate()}>{busy?"Working...":mode==="lego"?(instrument==="backing_vocals"?"Generate experimental hum":"Generate Lego instrument"):"Generate experimental Cover"}</button>
+    {!readiness.ready&&<div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}><small role="status">{readiness.message}</small><button type="button" onClick={openControls}>Manage ACE</button></div>}
+    <button type="button" disabled={!ready||!validRange||!prompt.trim()||(mode==="lego"&&instrument==="backing_vocals"&&!vocalPhrase.trim())||busy||generationActive} onClick={()=>void generate()}>{busy?"Working...":mode==="lego"?(instrument==="backing_vocals"?"Generate experimental hum":"Generate Lego instrument"):"Generate experimental Cover"}</button>
+    {error&&<div className="error-message song-ace-error" role="alert"><strong>ERROR: </strong>{error.replace(/^ERROR:\s*/i,"")}</div>}
     {candidate&&<section style={{display:"grid",gap:"0.45rem"}}>
       <strong>Candidate: {candidate.state}</strong>
-      {candidate.error&&<small role="alert">{candidate.error}</small>}
+      {candidate.error&&<div className="error-message song-ace-error" role="alert"><strong>ERROR: </strong>{candidate.error.replace(/^ERROR:\s*/i,"")}<small style={{display:"block"}}>No accompaniment was inserted. {candidate.state==="review_required"?"Preview and check isolation before accepting.":"Correct the issue and retry, or recover preserved audio if available."}</small></div>}
       {candidate.task_type==="lego"&&["ready","review_required"].includes(candidate.state)&&<small>
         Isolation: {candidate.source_similarity?.status==="not_detected"?"No direct source duplication detected":candidate.source_similarity?.status==="suspected_source_leakage"?"Source audio detected in generated track":"Not checked"}
         {" "}<button type="button" disabled={busy} onClick={()=>void checkIsolation()}>Check isolation</button>
@@ -313,6 +314,5 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
       </div>
     </div>}
     {notice&&<small role="status">{notice}</small>}
-    {error&&<small role="alert">{error}</small>}
   </div>;
 }

@@ -1,4 +1,6 @@
 import {useEffect,useRef,useState,type ReactNode,type PointerEvent} from "react";
+import {AceServiceControls} from "./AceServiceControls";
+import {AceGenerationContext,aceGenerationReadiness,type AceGenerationMode,type AceRuntime} from "./AceGenerationContext";
 export type WorkbenchTool="songText"|"sectionEdit"|"cleanup"|"accompaniment"|"bassMidi"|"ab"|"ending"|"zoom"|"loop"|"channels"|"download"|"narrative"|"moss"|"tempoMap"|"planner";
 export const TOOL_ITEMS:{id:WorkbenchTool;icon:string;label:string}[]=[
   {id:"sectionEdit",icon:"≡",label:"Edit sections"},
@@ -18,7 +20,11 @@ export const TOOL_ITEMS:{id:WorkbenchTool;icon:string;label:string}[]=[
 ];
 export function ToolWindow({name,onClose,children,order=0,onFocus,locked=false,onCancelLocked}:{name:string;onClose:()=>void;children:ReactNode;order?:number;onFocus?:()=>void;locked?:boolean;onCancelLocked?:()=>void}){
   const [pos,setPos]=useState<{x:number;y:number}|null>(null);
-  const [aceStatus,setAceStatus]=useState<"ready"|"unavailable"|"unknown">("unknown");
+  const [aceMode,setAceMode]=useState<AceGenerationMode>("lego");
+  const [aceRuntime,setAceRuntime]=useState<AceRuntime|null>(null);
+  const [aceChecking,setAceChecking]=useState(true);
+  const [aceBusy,setAceBusy]=useState(false);
+  const [aceControlsOpen,setAceControlsOpen]=useState(false);
   const initialPlacement=useRef({right:75+order*24,top:90+order*26});
   const drag=useRef<{x:number;y:number;startX:number;startY:number}|null>(null);
   const previousFocus=useRef<HTMLElement|null>(null);
@@ -29,16 +35,26 @@ export function ToolWindow({name,onClose,children,order=0,onFocus,locked=false,o
     return()=>previousFocus.current?.focus();
   },[]);
   useEffect(()=>{
-    if(name!=="Generate accompaniment")return;
-    let alive=true;
-    const refresh=()=>{void fetch("/api/ace/discovery",{cache:"no-store"})
-      .then(response=>response.ok?response.json():Promise.reject(Error("ACE unavailable")))
-      .then((data:{status:string;ready?:boolean})=>{if(alive)setAceStatus(data.ready?"ready":"unavailable");})
-      .catch(()=>{if(alive)setAceStatus("unavailable");});};
+    if(name!=="Generate accompaniment"||aceBusy)return;
+    let alive=true,requesting=false;
+    const refresh=()=>{
+      if(requesting)return;
+      requesting=true;
+      void fetch("/api/ace/discovery",{cache:"no-store"})
+        .then(response=>response.ok?response.json():Promise.reject(Error("ACE unavailable")))
+        .then((data:AceRuntime)=>{if(alive)setAceRuntime(data);})
+        .catch(()=>{if(alive)setAceRuntime(null);})
+        .finally(()=>{requesting=false;if(alive)setAceChecking(false);});
+    };
     refresh();
     const id=window.setInterval(refresh,5000);
     return()=>{alive=false;window.clearInterval(id);};
-  },[name]);
+  },[name,aceBusy]);
+  const aceReadiness=aceGenerationReadiness(aceRuntime,aceMode,aceBusy,aceChecking);
+  function aceActionBusy(value:boolean){
+    if(value){setAceRuntime(null);setAceChecking(true);}
+    setAceBusy(value);
+  }
   function begin(e:PointerEvent<HTMLElement>){
     if(e.button!==0)return;
     const parent=e.currentTarget.parentElement;
@@ -60,10 +76,17 @@ export function ToolWindow({name,onClose,children,order=0,onFocus,locked=false,o
     <div className="song-floating-tool-header" onPointerDown={locked?undefined:begin} onPointerMove={move}
       onPointerUp={()=>{drag.current=null;}} onPointerCancel={()=>{drag.current=null;}}>
       <strong>{name}</strong>
-      {name==="Generate accompaniment"&&<span className={"song-ace-header-status is-"+aceStatus} title={"ACE service: "+aceStatus} aria-label={"ACE service "+aceStatus}/>}
+      {name==="Generate accompaniment"&&<button type="button" className={"song-ace-header-status is-"+aceReadiness.tone}
+        title={aceReadiness.message+" - click to manage"} aria-label={aceReadiness.message+"; manage service"}
+        aria-expanded={aceControlsOpen} onPointerDown={e=>e.stopPropagation()} onClick={()=>setAceControlsOpen(value=>!value)}/>}
       <button ref={first} type="button" aria-label={"Close "+name} onPointerDown={e=>e.stopPropagation()} onClick={onClose} disabled={locked} title={locked?"Processing audio; wait for operation to finish":"Dismiss tool"}>×</button>
     </div>
-    <div className="song-floating-tool-content" onWheel={event=>{event.stopPropagation();}}>{children}</div>
+    <div className="song-floating-tool-content" onWheel={event=>{event.stopPropagation();}}>
+      {name==="Generate accompaniment"&&<div className="song-ace-service-panel" hidden={!aceControlsOpen}>
+        <AceServiceControls open={aceControlsOpen} contextual requiredModel={aceReadiness.requiredModel} onActionBusy={aceActionBusy}/>
+      </div>}
+      {name==="Generate accompaniment"?<AceGenerationContext.Provider value={{mode:aceMode,setMode:setAceMode,readiness:aceReadiness,openControls:()=>setAceControlsOpen(true)}}>{children}</AceGenerationContext.Provider>:children}
+    </div>
     {locked&&<div className="song-tool-busy-shield" role="status" aria-live="polite">
       <div className="song-deshimmer-spinner" aria-hidden="true"/>
       <strong>Cleaning stem...</strong>

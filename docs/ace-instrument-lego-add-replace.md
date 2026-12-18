@@ -105,3 +105,21 @@ Next experimental ladder on the desktop:
 4. Keep flagged candidates for comparison, avoid destructive deletion. Do not infer quality from API task success alone.
 
 Additional logged UX issues: Fix audition crossfade boundary scheduling and ensure proper perceived gain; **not a current blocker** compared with generated stem contamination. On update-and-relaunch, bring the relaunched Song Harbor window to the foreground (use safe Windows process/window activation rather than manipulating other apps). Candidate cleanup is a near-term priority and must remain reference-safe.
+
+## Contextual ACE recovery (2026-12-18)
+
+- The accompaniment header status dot is now a keyboard-accessible button. Activating it reveals the existing ACE service controls inside the same window. Start ACE uses the existing managed service endpoint; startup and checkpoint loading remain separate explicit actions. No implicit downloads or external process termination.
+- Start failures and premature service exits show an ERROR and retry path. While starting or loading, the panel displays working feedback. Service and generator readiness continue polling, so the selected method, sections and Direction stay intact and Generate becomes available once its existing model/task requirements are met.
+- The contextual panel permits loading either installed checkpoint and exposes Details/Refresh; Stop remains in Settings. Browser regression mocks the service state and exercises failure, retry, Base initialization and readiness without closing the tool. Real Windows ACE startup and GPU model load still require QA.
+
+### Method-specific readiness follow-up
+
+User QA found the service indicator green with Turbo loaded while Lego/Base was selected. The header and Generate now share one method-aware discovery state. A loaded but mismatched checkpoint, or Base without reported Lego capability, is a warning rather than green; the blocking reason and Manage ACE action are visible above Generate. Contextual controls prioritize the selected method's checkpoint (including explicit Base install when necessary), and generation stays disabled during a contextual service action. Switching methods alone does not load a model, change project data or download anything. Browser regression covers both mismatch directions, missing Lego capability, recovery and prompt preservation. Live model switching still requires Windows QA.
+
+### Imported-track backing and blocking-error follow-up
+
+User QA reported "Project original recording is unavailable" after successfully loading Base. Multi-track imports preserve individual originals under `originals/`; their source_filename is not a full-song recording. Project/candidate lookup no longer depends on that original. ACE preparation renders a bounded temporary backing from project-routed working stems when a genuine original is unavailable (or the project is a multi-track import), using current mixer gain/mute/solo passed by the UI, split routing and track offsets. The candidate stores backing provenance and the rendered context fingerprint. This static backing does not yet include section automation or the full Web Audio effect chain; legacy projects with a genuine original retain their original-recording path. Original media and project manifests remain untouched. Section range and four-minute context safety gates remain. Request failures and failed/blocked candidates display the shared red ERROR treatment beside Generate; structured API validation failures retain field messages. Verify real Windows ACE generation on an imported-track project before promotion.
+
+### User QA and next slice (2026-12-18)
+
+User confirmed that Base/Lego generation completed on the imported-stem project and the resulting audio sounds good. Approved dev-to-main promotion. Nonblocking next priority: use a snapshot of the **full rendered and mastered active mix** as ACE backing, including current section automation, stereo/channel processing, effects and master processing; not the original recording or static stem sum. Reuse the existing shared-clock export/render path, bound the context to the selected interval and preserve candidate provenance and project media. Maintain acceptance/isolation checks and audition/export parity. Until implemented, the existing original/static backing paths remain in place.

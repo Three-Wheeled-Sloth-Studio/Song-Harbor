@@ -74,7 +74,7 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
     let mounted=true;
     const refresh=()=>{void jsonResponse<Runtime>("/api/ace/discovery")
       .then(value=>{if(mounted)setRuntime(value);})
-      .catch(e=>{if(mounted)setError(String(e));});};
+      .catch(()=>{if(mounted)setRuntime(null);});};
     refresh();
     const timer=window.setInterval(refresh,5000);
     return()=>{mounted=false;window.clearInterval(timer);engine?.clearCandidatePreview();};

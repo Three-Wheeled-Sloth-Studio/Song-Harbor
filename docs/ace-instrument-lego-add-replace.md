@@ -105,3 +105,9 @@ Next experimental ladder on the desktop:
 4. Keep flagged candidates for comparison, avoid destructive deletion. Do not infer quality from API task success alone.
 
 Additional logged UX issues: Fix audition crossfade boundary scheduling and ensure proper perceived gain; **not a current blocker** compared with generated stem contamination. On update-and-relaunch, bring the relaunched Song Harbor window to the foreground (use safe Windows process/window activation rather than manipulating other apps). Candidate cleanup is a near-term priority and must remain reference-safe.
+
+## Contextual ACE recovery (2026-12-18)
+
+- The accompaniment header status dot is now a keyboard-accessible button. Activating it reveals the existing ACE service controls inside the same window. Start ACE uses the existing managed service endpoint; startup and checkpoint loading remain separate explicit actions. No implicit downloads or external process termination.
+- Start failures and premature service exits show an ERROR and retry path. While starting or loading, the panel displays working feedback. Service and generator readiness continue polling, so the selected method, sections and Direction stay intact and Generate becomes available once its existing model/task requirements are met.
+- The contextual panel permits loading either installed checkpoint and exposes Details/Refresh; Stop remains in Settings. Browser regression mocks the service state and exercises failure, retry, Base initialization and readiness without closing the tool. Real Windows ACE startup and GPU model load still require QA.

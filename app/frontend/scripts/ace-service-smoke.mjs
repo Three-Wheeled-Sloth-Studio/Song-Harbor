@@ -12,11 +12,11 @@ try{
   const page=await browser.newPage();
   const errors=[];
   page.on("pageerror",error=>errors.push(error.message));
-  let state="installed_stopped",starts=0,initializes=0,loaded=null;
+  let state="installed_stopped",starts=0,initializes=0,loaded=null,legoSupported=true;
   function runtime(){
     return {status:state.startsWith("running")?"connected":"unavailable",
       ready:state==="running_ready",loaded_model:loaded,
-      models:[{name:"acestep-v15-turbo",reported_tasks:["cover"]},{name:"acestep-v15-base",reported_tasks:["lego"]}]};
+      models:[{name:"acestep-v15-turbo",reported_tasks:["cover"]},{name:"acestep-v15-base",reported_tasks:legoSupported?["lego"]:[]}]};
   }
   function service(){
     return {state,installed:true,owned:state!=="installed_stopped",pid:123,
@@ -35,8 +35,9 @@ try{
       else{state="starting";json=service();}
     }else if(path==="/api/ace/service/initialize"){
       assert.equal(route.request().method(),"POST");
-      assert.equal(route.request().postDataJSON().model,"acestep-v15-base");
-      initializes++;loaded="acestep-v15-base";state="running_ready";json=service();
+      const requested=route.request().postDataJSON().model;
+      assert.equal(requested,initializes===0?"acestep-v15-base":"acestep-v15-turbo");
+      initializes++;loaded=requested;state="running_ready";json=service();
     }else if(path==="/api/projects/qa/ace/candidates")json={candidates:[]};
     else throw Error("Unexpected API request "+path);
     await route.fulfill({status,json});
@@ -57,18 +58,48 @@ try{
   await start.click();
   await dialog.getByText("Waiting for ACE to connect...").waitFor();
   state="running_uninitialized";
-  await dialog.getByRole("button",{name:"Load Base"}).click();
+  await dialog.getByRole("button",{name:"Load Base"}).waitFor();
+  // Reproduce user QA: the service has loaded Turbo, but Lego is selected.
+  loaded="acestep-v15-turbo";state="running_ready";
+  const mismatch=dialog.getByRole("button",{name:"Turbo loaded; Lego requires Base; manage service"});
+  await mismatch.waitFor({timeout:12000});
+  assert.equal(await mismatch.getAttribute("class"),"song-ace-header-status is-unavailable");
+  assert.equal(await generate.isDisabled(),true);
+  await dialog.getByLabel("Method").selectOption("cover");
+  await dialog.getByRole("button",{name:"Turbo ready for Cover; manage service"}).waitFor();
+  assert.equal(await dialog.getByRole("button",{name:"Generate experimental Cover"}).isEnabled(),true);
+  await dialog.getByLabel("Method").selectOption("lego");
+  await mismatch.waitFor();
+  assert.equal(await generate.isDisabled(),true);
+  assert.equal(initializes,0);
+  await dialog.getByRole("button",{name:"Switch to Base"}).click();
   await dialog.getByText("Base active",{exact:true}).waitFor();
-  const ready=dialog.getByRole("button",{name:"ACE service ready; manage service"});
+  const ready=dialog.getByRole("button",{name:"Base ready for Lego; manage service"});
   await ready.waitFor({timeout:12000});
   await page.waitForFunction(()=>Array.from(document.querySelectorAll("button")).some(button=>button.textContent==="Generate Lego instrument"&&!button.disabled));
   assert.equal(await dialog.getByLabel("Direction").inputValue(),"dark orchestral");
   await ready.click();
   assert.equal(await ready.getAttribute("aria-expanded"),"false");
   assert.equal(await generate.isEnabled(),true);
-  assert.equal(starts,2);assert.equal(initializes,1);
+  // Same checkpoint but missing Lego capability is not a green state.
+  legoSupported=false;
+  await dialog.getByRole("button",{name:"Base loaded but Lego support is not reported; manage service"}).waitFor({timeout:12000});
+  assert.equal(await generate.isDisabled(),true);
+  legoSupported=true;
+  await ready.waitFor({timeout:12000});
+  assert.equal(await generate.isEnabled(),true);
+  await dialog.getByLabel("Method").selectOption("cover");
+  const reverse=dialog.getByRole("button",{name:"Base loaded; Cover requires Turbo; manage service"});
+  await reverse.waitFor();
+  assert.equal(await dialog.getByRole("button",{name:"Generate experimental Cover"}).isDisabled(),true);
+  await dialog.getByRole("button",{name:"Manage ACE",exact:true}).click();
+  await dialog.getByRole("button",{name:"Switch to Turbo"}).click();
+  await dialog.getByRole("button",{name:"Turbo ready for Cover; manage service"}).waitFor({timeout:12000});
+  assert.equal(await dialog.getByRole("button",{name:"Generate experimental Cover"}).isEnabled(),true);
+  assert.equal(await dialog.getByLabel("Direction").inputValue(),"dark orchestral");
+  assert.equal(starts,2);assert.equal(initializes,2);
   assert.deepEqual(errors,[]);
-  console.log("PASS: ACE status alert opens inline recovery, handles failure and retry, loads Base, and restores generation without dialog reload");
+  console.log("PASS: ACE status alert opens inline recovery, handles failure and retry, checks method-specific readiness, switches models both ways, and restores generation without dialog reload");
 }finally{
   if(browser)await browser.close();
   await server.close();

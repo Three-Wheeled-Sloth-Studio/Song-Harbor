@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import type {SongSection} from "./SectionEditor";
 import type {SharedClockAudition} from "./SharedClockAudition";
 
-type Runtime={status:string;ready?:boolean;loaded_model?:string|null;models?:{name:string;validated_tasks?:string[];reported_tasks?:string[];loaded?:boolean}[]};
+import {useAceGenerationContext} from "./AceGenerationContext";
 type Candidate={candidate_id:string;state:string;error?:string;target_start_seconds:number;target_end_seconds:number;model:string;isolation:string;prompt:string;seed:number;task_type?:string;instrument?:string;operation?:string;source_similarity?:{status:string;correlations?:number[];reason?:string};};
 type ImportResult={project:unknown;job:unknown};
 type Props={jobId:string;sections:SongSection[];engine:SharedClockAudition|null;
@@ -34,7 +34,7 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
   const [after,setAfter]=useState(0);
   const [preRoll,setPreRoll]=useState(5);
   const [prompt,setPrompt]=useState("");
-  const [mode,setMode]=useState<"lego"|"cover">("lego");
+  const {mode,setMode,readiness,openControls}=useAceGenerationContext();
   const [instrument,setInstrument]=useState("strings");
   const [vocalPhrase,setVocalPhrase]=useState("Mmm, mmm, mmm");
   const [alias,setAlias]=useState("Accompaniment");
@@ -43,7 +43,6 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
   const [bpm,setBpm]=useState("");
   const [key,setKey]=useState("");
   const [seed,setSeed]=useState("150719");
-  const [runtime,setRuntime]=useState<Runtime|null>(null);
   const [candidate,setCandidate]=useState<Candidate|null>(null);
   const [history,setHistory]=useState<Candidate[]>([]);
   const [busy,setBusy]=useState(false);
@@ -70,15 +69,7 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
     setFromId(v=>sections.some(s=>s.id===v)?v:sections[0].id);
     setToId(v=>sections.some((s,i)=>s.id===v&&i>=sections.findIndex(item=>item.id===fromId))?v:sections[0].id);
   },[sections]);
-  useEffect(()=>{
-    let mounted=true;
-    const refresh=()=>{void jsonResponse<Runtime>("/api/ace/discovery")
-      .then(value=>{if(mounted)setRuntime(value);})
-      .catch(()=>{if(mounted)setRuntime(null);});};
-    refresh();
-    const timer=window.setInterval(refresh,5000);
-    return()=>{mounted=false;window.clearInterval(timer);engine?.clearCandidatePreview();};
-  },[jobId]);
+  useEffect(()=>()=>engine?.clearCandidatePreview(),[jobId]);
   useEffect(()=>{
     if(!candidate||candidate.state==="ready"||candidate.state==="failed"||candidate.state==="review_required")return;
     let active=true;
@@ -105,11 +96,9 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
   const toIndex=sections.findIndex(s=>s.id===toId);
   const previewProgress=candidate?Math.max(0,Math.min(100,100*(position-candidate.target_start_seconds)/Math.max(.001,candidate.target_end_seconds-candidate.target_start_seconds))):0;
   const validRange=fromIndex>=0&&toIndex>=fromIndex;
-  const currentModel=mode==="lego"?"acestep-v15-base":"acestep-v15-turbo";
-  const modelReady=!!runtime?.ready&&runtime.loaded_model===currentModel;
-  const legoSupported=runtime?.models?.some(m=>m.name==="acestep-v15-base"&&m.reported_tasks?.includes("lego"));
+  const currentModel=readiness.requiredModel;
   const backingHumBlocked=mode==="lego"&&instrument==="backing_vocals";
-  const ready=modelReady&&(mode==="cover"||!!legoSupported)&&!backingHumBlocked;
+  const ready=readiness.ready&&!backingHumBlocked;
   const audioUrl=candidate?base+"/"+candidate.candidate_id+"/audio":null;
   async function generate(){
     if(!validRange||!ready)return;
@@ -239,6 +228,7 @@ export function AccompanimentGenerator({jobId,sections,engine,sourceTracks=[],pl
         value={prompt} placeholder="Instrument, musical role, mood, and constraints"
         onChange={e=>setPrompt(e.target.value)}/>
     </div>
+    {!readiness.ready&&<div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}><small role="status">{readiness.message}</small><button type="button" onClick={openControls}>Manage ACE</button></div>}
     <button type="button" disabled={!ready||!validRange||!prompt.trim()||(mode==="lego"&&instrument==="backing_vocals"&&!vocalPhrase.trim())||busy} onClick={()=>void generate()}>{busy?"Working...":mode==="lego"?(instrument==="backing_vocals"?"Generate experimental hum":"Generate Lego instrument"):"Generate experimental Cover"}</button>
     {candidate&&<section style={{display:"grid",gap:"0.45rem"}}>
       <strong>Candidate: {candidate.state}</strong>

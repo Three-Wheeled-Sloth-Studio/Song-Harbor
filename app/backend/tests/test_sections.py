@@ -24,7 +24,7 @@ class SectionsTests(unittest.TestCase):
         self.assertEqual("[Verse 2 0:10.25-0:35.5]", sections.display_tag(item))
 
     def test_plain_header_does_not_guess_timeline(self):
-        with self.assertRaisesRegex(ValueError, "timed section"):
+        with self.assertRaisesRegex(ValueError, "start-end time range"):
             sections.parse_tag("[Chorus]")
 
     def test_adjacent_sections_are_valid(self):
@@ -45,9 +45,15 @@ class SectionsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source duration"):
             sections.validate_sections([self.fixture()], duration=100)
         with self.assertRaises(ValueError):
-            sections.parse_tag("[Chorus dramatic soprano 1:15-1:45]")
+            sections.parse_tag("[Chorus 1:15-1:45 dramatic soprano]")
         with self.assertRaises(ValueError):
             sections.parse_tag("[Verse 1:75-2:15]")
+
+    def test_custom_section_title_is_intentional(self):
+        item = sections.parse_tag("[Chorus dramatic soprano 1:15-1:45]")
+        self.assertEqual("Chorus dramatic soprano", item["kind"])
+        self.assertEqual(75.0, item["start_seconds"])
+        self.assertEqual(105.0, item["end_seconds"])
 
     def test_section_metadata_does_not_change_source_or_stems(self):
         with tempfile.TemporaryDirectory() as temp:

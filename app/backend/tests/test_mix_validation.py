@@ -12,6 +12,8 @@ SPEC = importlib.util.spec_from_file_location(
 )
 assert SPEC and SPEC.loader
 server = importlib.util.module_from_spec(SPEC)
+# Register the dynamically imported module so Pydantic can resolve nested model annotations.
+sys.modules[SPEC.name] = server
 SPEC.loader.exec_module(server)
 NAMES = ["a_(Vocals).wav", "a_(Drums).wav", "a_(Bass).wav",
          "a_(Guitar).wav", "a_(Piano).wav", "a_(Other).wav"]

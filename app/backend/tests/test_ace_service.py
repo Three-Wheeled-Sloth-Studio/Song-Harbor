@@ -44,9 +44,21 @@ class ManagedAceTests(unittest.TestCase):
             self.assertFalse(launch.call_args.kwargs["shell"])
             self.assertEqual(launch.call_args.kwargs["env"]["ACESTEP_ON_DEMAND_MODEL_LOAD"], "false")
             self.assertEqual(launch.call_args.kwargs["env"]["ACESTEP_NO_INIT"], "true")
-        self.assertTrue(self.manager.stop()["can_start"])
+        with patch("ace_service.os.name", "posix"), patch.object(self.manager, "_is_installed", return_value=True):
+            self.assertTrue(self.manager.stop()["can_start"])
         proc.terminate.assert_called_once()
         proc.wait.assert_called()
+
+    def test_windows_stops_owned_process_tree(self):
+        proc = MagicMock()
+        proc.poll.return_value = None
+        proc.pid = 1234
+        with patch("ace_service.os.name", "nt"), patch("ace_service.subprocess.run") as run:
+            run.return_value.returncode = 0
+            self.manager._terminate(proc)
+        self.assertEqual(run.call_args.args[0], ["taskkill.exe", "/PID", "1234", "/T", "/F"])
+        proc.wait.assert_called_once_with(timeout=12)
+        proc.terminate.assert_not_called()
 
     def test_never_stop_external_ace(self):
         self.client.discover.return_value = {"status": "connected", "ready": False}

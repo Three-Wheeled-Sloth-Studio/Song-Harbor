@@ -1,6 +1,6 @@
 """Song Harbor-owned ACE-Step process lifecycle.
 
-Only the exact subprocess spawned by this manager may be terminated. This
+Only the exact subprocess spawned by this manager and its Windows child tree may be terminated. This
 manager never invokes ACE installers, interactive batch files, or model init.
 """
 from __future__ import annotations
@@ -138,6 +138,16 @@ class AceServiceManager:
     def _terminate(process: subprocess.Popen) -> None:
         if process.poll() is not None:
             return
+        if os.name == "nt":
+            # uv virtualenv launchers may spawn the real CUDA Python as a child.
+            # Terminating only the launcher can leave that child holding VRAM.
+            result = subprocess.run(["taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
+                                    capture_output=True, text=True, timeout=20,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if result.returncode != 0:
+                raise AceServiceError("ACE process-tree shutdown not confirmed: " + (result.stderr or result.stdout).strip())
+            process.wait(timeout=12)
+            return
         process.terminate()
         try:
             process.wait(timeout=12)
@@ -151,6 +161,6 @@ class AceServiceManager:
             if process is not None:
                 try:
                     self._terminate(process)
-                except (OSError, subprocess.TimeoutExpired):
+                except (OSError, subprocess.TimeoutExpired, AceServiceError):
                     pass
                 self._process = None

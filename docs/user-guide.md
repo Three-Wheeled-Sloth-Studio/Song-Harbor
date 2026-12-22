@@ -338,3 +338,8 @@ Interactive stem names open the compact **Stem tools** floating window. The func
 The MIDI extraction backend processes long regions in bounded 30-second CPU chunks, with a ten-minute limit and up to 4000 notes; this is exploratory monophonic transcription and long-song results may need editing. Notes are collapsed until opened, in pages of 40 to avoid overwhelming the popover. MIDI export and bowed-string rendering remain separate, reversible actions.
 
 Future scope: add all eligible global/base stem effects (pan, width, reverb, reflections, EQ, compression, ducking, de-essing) to this same hub with per-effect reset and script override awareness. **Those effects are not yet implemented as editable base settings here.**
+
+
+## Free GPU resources
+
+Use the eject icon in the main header (Free GPU resources) before switching to another local AI tool. It stops an idle Song Harbor-owned ACE service and unloads a managed MOSS runtime without closing the project or deleting candidates. Active Song Harbor jobs block the action. Externally launched services are reported, not terminated; stop them using their own launcher. The action reports each outcome separately, not a guaranteed number of MiB reclaimed. Use Settings or the accompaniment service indicator to restart/load a model when needed.

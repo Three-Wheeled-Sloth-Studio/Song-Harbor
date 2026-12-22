@@ -4145,6 +4145,9 @@ ACE_HOME = ace_locations.discover_installation(APP_ROOT) or (APP_ROOT / "ace-not
 ace_manager = ace_service.AceServiceManager(
     ACE_HOME, log_directory=DATA_ROOT / "logs")
 ace_installer = ace_install.Installer(ACE_HOME)
+ace_lifecycle_lock = threading.RLock()
+ace_active_candidates: set[tuple[Path, str]] = set()
+app.router.add_event_handler("shutdown", ace_manager.cleanup)
 
 
 @app.get("/api/ace/models/install")
@@ -4171,7 +4174,8 @@ def ace_service_status() -> dict[str, Any]:
 def ace_service_start(request: Request) -> dict[str, Any]:
     require_local_origin(request)
     try:
-        return ace_manager.start()
+        with ace_lifecycle_lock:
+            return ace_manager.start()
     except ace_service.AceServiceError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -4184,7 +4188,10 @@ class AceModelRequest(BaseModel):
 def ace_service_initialize(body: AceModelRequest, request: Request) -> dict[str, Any]:
     require_local_origin(request)
     try:
-        return ace_manager.initialize_model(body.model)
+        with ace_lifecycle_lock:
+            if ace_active_candidates:
+                raise HTTPException(409, "ERROR: ACE generation active; model unchanged.")
+            return ace_manager.initialize_model(body.model)
     except ace_service.AceServiceError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -4192,18 +4199,50 @@ def ace_service_initialize(body: AceModelRequest, request: Request) -> dict[str,
 @app.post("/api/ace/service/stop")
 def ace_service_stop(request: Request) -> dict[str, Any]:
     require_local_origin(request)
-    # Do not terminate an in-flight candidate run.
-    for record_path in (DATA_ROOT / "jobs").glob("*/generated/ace-candidates/*/candidate.json"):
+    with ace_lifecycle_lock:
+        if ace_active_candidates:
+            raise HTTPException(409, "ERROR: ACE generation is active. Finish or cancel it before stopping ACE.")
         try:
-            record = json.loads(record_path.read_text(encoding="utf-8"))
-            if record.get("state") in ("generating", "processing"):
-                raise HTTPException(409, "ACE generation is active. Finish or cancel it before stopping ACE.")
-        except (OSError, ValueError):
-            continue
-    try:
-        return ace_manager.stop()
-    except ace_service.AceServiceError as exc:
-        raise HTTPException(409, str(exc)) from exc
+            return ace_manager.stop()
+        except (ace_service.AceServiceError, OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/runtime/release-gpu")
+def release_gpu_resources(request: Request) -> dict[str, Any]:
+    """Release only managed model runtimes; do not modify the project."""
+    require_local_origin(request)
+    with ace_lifecycle_lock:
+        if runtime_status()["busy"] or ace_active_candidates or moss_q4_experiment.status(APP_ROOT)["state"] == "running":
+            raise HTTPException(409, "ERROR: Processing is active. Finish current jobs before releasing GPU resources. Nothing changed.")
+        outcomes = []
+        try:
+            ace = ace_manager.status()
+            if ace.get("owned"):
+                after = ace_manager.stop()
+                if after.get("owned") or after.get("runtime", {}).get("status") == "connected":
+                    raise RuntimeError("ACE endpoint still connected; release not confirmed")
+                outcomes.append({"name": "ACE-Step", "status": "released", "message": "Managed service stopped"})
+            elif ace.get("runtime", {}).get("status") == "connected":
+                outcomes.append({"name": "ACE-Step", "status": "external", "message": "External service left running; stop it using its launcher"})
+            else:
+                outcomes.append({"name": "ACE-Step", "status": "idle", "message": "No managed service running"})
+        except Exception as exc:
+            outcomes.append({"name": "ACE-Step", "status": "error", "message": str(exc)})
+        try:
+            moss = moss_runtime.status()
+            if moss.get("external"):
+                outcomes.append({"name": "MOSS", "status": "external", "message": "External service left running; stop it using its launcher"})
+            elif moss.get("status") in ("ready", "starting", "failed"):
+                after = moss_runtime.unload()
+                if after.get("status") != "unloaded":
+                    raise RuntimeError("Model release not confirmed: " + str(after.get("error") or after.get("status")))
+                outcomes.append({"name": "MOSS", "status": "released", "message": "Managed runtime unloaded"})
+            else:
+                outcomes.append({"name": "MOSS", "status": "idle", "message": "No managed runtime loaded"})
+        except Exception as exc:
+            outcomes.append({"name": "MOSS", "status": "error", "message": str(exc)})
+        return {"outcomes": outcomes, "project_unchanged": True}
 
 
 # ACE accompaniment candidates are project-owned assets, not imported tracks.
@@ -4338,6 +4377,11 @@ def check_ace_candidate_isolation(ident: str, candidate_id: str,
 def prepare_ace_candidate(ident: str, body: AceCandidateRequest,
                           request: Request) -> dict[str, Any]:
     require_local_origin(request)
+    with ace_lifecycle_lock:
+        return _prepare_ace_candidate(ident, body)
+
+
+def _prepare_ace_candidate(ident: str, body: AceCandidateRequest) -> dict[str, Any]:
     project, folder, original = _ace_project(ident)
     client = ace_adapter.AceClient()
     capabilities = client.discover()
@@ -4375,9 +4419,19 @@ def prepare_ace_candidate(ident: str, body: AceCandidateRequest,
         ace_candidates.save_record(ace_candidates.candidate_directory(folder, record["candidate_id"]), record)
     except (ValueError, OSError, RuntimeError, ace_adapter.AceError) as exc:
         raise HTTPException(400, str(exc)) from exc
-    threading.Thread(target=_run_ace_candidate,
-                     args=(folder, record["candidate_id"], body.bpm, body.key),
-                     daemon=True).start()
+    candidate_key = (folder, record["candidate_id"])
+    ace_active_candidates.add(candidate_key)
+    def run():
+        try:
+            _run_ace_candidate(folder, record["candidate_id"], body.bpm, body.key)
+        finally:
+            with ace_lifecycle_lock:
+                ace_active_candidates.discard(candidate_key)
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except Exception:
+        ace_active_candidates.discard(candidate_key)
+        raise
     return record
 
 

@@ -1,3 +1,5 @@
+> **GPU resource release (2026-12-22, dev):** Main-header eject action releases idle managed ACE and MOSS runtimes; external services remain untouched, and live ACE candidates block release. Windows ACE stop targets the owned launcher process tree to include uv child Python. Hardware validation: load Base, generate and preserve a candidate, release, confirm ACE endpoint stops and VRAM falls, then restart/load and repeat. Non-managed orphan workers require explicit recovery. No production promotion requested.
+
 > **CURRENT HANDOFF (2026-12-15): Track release path.** Read [production-path-2026-12-15.md](production-path-2026-12-15.md) first. Work on dev only; production main is stable. Current track's ten stems are optimized, accepted, split, and comparative integrity reviewed with two user-approved exceptions. Next P0: unified musical analysis of active project, then production plan, master and video. Everything below is historical and does not override this instruction.
 
 ---

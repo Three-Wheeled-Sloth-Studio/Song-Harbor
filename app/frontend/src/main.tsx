@@ -64,6 +64,21 @@ function App() {
   const [settingsFocus, setSettingsFocus] = useState<"fluidsynth"|"sfizz"|"models"|null>(null);
   const [midiSession,setMidiSession]=useState<MidiRenderSession|null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [releasingGpu,setReleasingGpu]=useState(false);
+  const [gpuReleaseResult,setGpuReleaseResult]=useState<{tone:"success"|"warning"|"error";message:string}|null>(null);
+  const gpuReleasePending=useRef(false);
+  async function releaseGpu(){
+    if(gpuReleasePending.current)return;
+    gpuReleasePending.current=true;setReleasingGpu(true);setGpuReleaseResult(null);
+    try{
+      const r=await fetch(API+"/runtime/release-gpu",{method:"POST"});
+      const data=await r.json() as {detail?:string;outcomes?:{name:string;status:string;message:string}[]};
+      if(!r.ok||!data.outcomes)throw Error(data.detail||"GPU release failed");
+      const tone=data.outcomes.some(o=>o.status==="error")?"error":data.outcomes.some(o=>o.status==="external")?"warning":"success";
+      setGpuReleaseResult({tone,message:data.outcomes.map(o=>o.name+": "+o.message).join(". ")+". Project unchanged."});
+    }catch(e){setGpuReleaseResult({tone:"error",message:e instanceof Error?e.message:String(e)});}
+    finally{gpuReleasePending.current=false;setReleasingGpu(false);}
+  }
   const pendingSeparation = useRef(false);
   const pendingMixRetry = useRef<(() => void) | null>(null);
 
@@ -263,6 +278,7 @@ function App() {
       <div className="header-actions">
         <UpdateControl instanceToken={health?.instance_token||""}/>
         <Status tone={health?.separator_ready ? "success" : "warning"}>{health?.separator_ready ? "Local engine" : "Engine unavailable"}</Status>
+        <button type="button" className="dependency-indicator" title="Free GPU resources (stop idle managed model services)" aria-label="Free GPU resources" disabled={releasingGpu||!!running||busy} aria-busy={releasingGpu} onClick={()=>void releaseGpu()}><span aria-hidden="true">{releasingGpu?"…":"⏏"}</span></button>
         <button type="button" className="dependency-indicator" title={missingCount ? `${missingCount} component(s) need setup. Open settings.` : "Settings"}
           aria-label={missingCount ? `Settings, ${missingCount} missing component(s)` : "Open settings"}
           onClick={() => setSettingsOpen(true)}>
@@ -277,6 +293,8 @@ function App() {
           title="Close Song Harbor" disabled={quitting} onClick={()=>{void quitApplication();}}>×</button>
       </div>
     </header>
+    {releasingGpu&&<div role="status" className="setting-tool-row">Releasing managed GPU resources...</div>}
+    {gpuReleaseResult&&<div role={gpuReleaseResult.tone==="error"?"alert":"status"} className={gpuReleaseResult.tone==="error"?"error-message":"setting-tool-row"} style={{display:"flex",gap:"0.7rem",alignItems:"center"}}><Status tone={gpuReleaseResult.tone==="success"?"success":"warning"}>{gpuReleaseResult.tone==="error"?"ERROR:":gpuReleaseResult.tone==="warning"?"External service":"GPU resources"}</Status><span>{gpuReleaseResult.message}</span><Button size="compact" variant="secondary" onClick={()=>setGpuReleaseResult(null)}>Dismiss</Button></div>}
     <HelpDialog open={helpOpen} onOpenChange={setHelpOpen}/>
     <AppSettings open={settingsOpen} focus={settingsFocus} onOpenChange={value=>{setSettingsOpen(value);if(!value)setSettingsFocus(null);}} health={health} onReady={next => setHealth(next)} />
     <FfmpegSetup open={setupOpen} onOpenChange={next => { setSetupOpen(next); if (!next) { pendingSeparation.current = false; pendingMixRetry.current = null; } }} onReady={completedSetup} />

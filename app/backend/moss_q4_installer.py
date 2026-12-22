@@ -324,3 +324,9 @@ def cancel(root: Path) -> dict:
             _CANCEL.set()
             _JOB["message"] = "Cancellation requested; finishing current network read"
         return _status_unlocked(root)
+
+
+def active() -> bool:
+    with _LOCK:
+        worker = _JOB.get('thread')
+        return bool(worker and worker.is_alive())

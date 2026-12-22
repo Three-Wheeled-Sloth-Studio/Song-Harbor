@@ -94,7 +94,11 @@ def begin_relaunch(repository: Path, runtime_root: Path, previous_pid: int) -> N
 
 
 def stop_after_response(delay_seconds: float = 0.8, exit_code: int = 0) -> None:
-    """Exit only the web backend; the existing launcher then terminates normally."""
+    """Exit only the web backend, AFTER synchronous owned-worker cleanup.
+
+    os._exit deliberately bypasses all shutdown handlers and atexit; callers
+    must complete and verify managed resource shutdown before scheduling it.
+    """
     def finish() -> None:
         time.sleep(delay_seconds)
         os._exit(exit_code)

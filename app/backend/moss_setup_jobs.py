@@ -118,3 +118,8 @@ def start(app_root: Path, model_root: Path, distro: str,
         _JOB.update({"process": process, "operation": operation, "model": model,
                      "distro": distro, "log": log, "state": "running", "error": ""})
     return status(app_root, model_root, distro)
+
+
+def active() -> bool:
+    with _LOCK:
+        return _JOB['process'] is not None and _JOB['process'].poll() is None

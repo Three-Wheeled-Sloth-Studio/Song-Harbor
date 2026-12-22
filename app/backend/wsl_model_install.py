@@ -86,3 +86,8 @@ def install(app_root: Path, distro: str, destination: str, approved: bool) -> di
         _JOB.update({"process": process, "log": log, "state": "installing",
                      "message": "", "destination": path})
     return status()
+
+
+def active() -> bool:
+    with _LOCK:
+        return _JOB['process'] is not None and _JOB['process'].poll() is None

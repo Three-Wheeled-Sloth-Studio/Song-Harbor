@@ -88,7 +88,7 @@ export function UpdateControl({instanceToken}:{instanceToken:string}){
               disabled={restarting} onClick={()=>{void install();}}>Install &amp; relaunch</button>}
           </>
         :<small>{state.reason||"Update unavailable"}</small>}
-      {restarting&&<small>Updating backend and rebuilding interface. Keep this window open; older launchers may still open a replacement window.</small>}
+      {restarting&&<small>Releasing managed model services, then updating backend and rebuilding interface. Keep this window open.</small>}
       <button type="button" title="Close update status" aria-label="Close update status" onClick={()=>setState(null)}>×</button>
     </div>}
     {error&&<small role="alert" className="song-update-error">{error}</small>}

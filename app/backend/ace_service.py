@@ -26,6 +26,7 @@ class AceServiceManager:
         self.client = client or AceClient()
         self.log_directory = log_directory or self.installation / "logs"
         self._process: subprocess.Popen | None = None
+        self._cleanup_pending = False
         self._lock = threading.RLock()
         atexit.register(self.cleanup)
 
@@ -39,11 +40,16 @@ class AceServiceManager:
     def status(self) -> dict[str, Any]:
         with self._lock:
             owned = self._process is not None and self._process.poll() is None
-            if self._process is not None and not owned:
+            exited_owned = self._process is not None and not owned
+            if exited_owned:
                 self._process = None
             installation_ready = self._is_installed()
             info = self.client.discover()
             connected = info.get("status") == "connected"
+            if exited_owned and connected:
+                self._cleanup_pending = True
+            if not connected and not owned:
+                self._cleanup_pending = False
             if connected:
                 state = "running_ready" if info.get("ready") else "running_uninitialized"
             elif owned:
@@ -53,7 +59,7 @@ class AceServiceManager:
             else:
                 state = "not_installed"
             return {"state": state, "installed": installation_ready,
-                    "owned": owned, "pid": self._process.pid if owned else None,
+                    "owned": owned, "cleanup_pending": self._cleanup_pending, "pid": self._process.pid if owned else None,
                     "installation": str(self.installation),
                     "can_start": installation_ready and not owned and not connected,
                     "can_stop": owned, "runtime": info}
@@ -132,7 +138,11 @@ class AceServiceManager:
             # hard GPU cleanup. Exact process termination is authoritative.
             self._terminate(process)
             self._process = None
-            return self.status()
+            result = self.status()
+            if result["runtime"].get("status") == "connected":
+                self._cleanup_pending = True
+                raise AceServiceError("ACE process exited but endpoint still connected; unload not confirmed")
+            return result
 
     @staticmethod
     def _terminate(process: subprocess.Popen) -> None:

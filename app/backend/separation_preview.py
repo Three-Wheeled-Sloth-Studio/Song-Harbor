@@ -294,3 +294,8 @@ def audio_path(project_id: str, job_id: str, filename: str) -> Path:
     if not path.is_file() or path.is_symlink():
         raise ValueError("Candidate audio missing")
     return path
+
+
+def active() -> bool:
+    with _LOCK:
+        return any(job['status'] in ('queued', 'running') for job in (*_JOBS.values(), *_INSTALLS.values()))

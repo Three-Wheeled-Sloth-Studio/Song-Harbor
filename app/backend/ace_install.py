@@ -52,6 +52,10 @@ class Installer:
         self.state: dict[str,Any] = {"phase":"idle","model":MODEL,"error":None}
         self.thread: threading.Thread | None = None
 
+    def active(self) -> bool:
+        with self.lock:
+            return bool(self.thread and self.thread.is_alive())
+
     def inspect(self) -> dict[str,Any]:
         root = checkpoint_root(self.ace_home)
         with self.lock:

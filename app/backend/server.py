@@ -97,6 +97,8 @@ app = FastAPI(title="Song Harbor local separator", docs_url=None, redoc_url=None
 app.router.add_event_handler("shutdown", moss_runtime.cleanup_on_exit)
 app.router.add_event_handler("shutdown", moss_q4_experiment.cleanup)
 lock = threading.Lock()
+model_lifecycle_lock = threading.RLock()
+runtime_shutting_down = threading.Event()
 jobs: dict[str, dict[str, Any]] = {}
 active: dict[str, subprocess.Popen[str] | None] = {"process": None}
 
@@ -190,7 +192,11 @@ def runtime_status() -> dict[str, Any]:
                       or bool(job.get("exporting_waveform"))
                       for job in jobs.values())
     return {"instance_token": os.environ.get("SONG_HARBOR_INSTANCE_TOKEN", ""),
-            "pid": os.getpid(), "busy": running > 0 or deshimmer_batch.active() or deshimmer_stem_jobs.is_active(), "active_jobs": running}
+            "pid": os.getpid(), "busy": (running > 0 or deshimmer_batch.active() or deshimmer_stem_jobs.is_active()
+                     or bool(ace_active_candidates) or moss_q4_experiment.status(APP_ROOT)["state"] == "running"
+                     or ace_installer.active() or separation_preview.active() or moss_setup_jobs.active()
+                     or moss_q4_installer.active() or wsl_model_install.active()
+                     or runtime_shutting_down.is_set()), "active_jobs": running}
 
 
 class QuitRequest(BaseModel):
@@ -209,8 +215,8 @@ def close_song_harbor(body: QuitRequest, request: Request) -> dict[str, str]:
     expected=os.environ.get("SONG_HARBOR_INSTANCE_TOKEN","")
     if not expected or body.instance_token!=expected:
         raise HTTPException(403,"Song Harbor instance token is invalid")
-    if runtime_status()["busy"]:
-        raise HTTPException(409,"An audio processing job is active; finish it before quitting")
+    with model_lifecycle_lock:
+        _prepare_runtime_shutdown("quitting")
     def shutdown():
         time.sleep(.4)  # allow response to reach the browser
         import signal
@@ -247,14 +253,17 @@ def restart_with_update(body: RestartRequest, request: Request) -> dict[str, Any
     state=app_update.git_info(repository)
     if not state.get("supported") or not state.get("can_fast_forward"):
         raise HTTPException(409, state.get("reason") or "Cannot update this checkout safely")
-    if os.environ.get("SONG_HARBOR_INPLACE_UPDATE") == "1":
-        app_update.stop_after_response(exit_code=42)
-        return {"restarting":True,"in_place":True,"expected_commit":state["latest"]}
-    try:
-        app_update.begin_relaunch(repository,APP_ROOT,os.getpid())
-    except (OSError,RuntimeError) as exc:
-        raise HTTPException(500,f"Could not open update launcher: {exc}") from exc
-    app_update.stop_after_response()
+    with model_lifecycle_lock:
+        _prepare_runtime_shutdown("restarting")
+        try:
+            if os.environ.get("SONG_HARBOR_INPLACE_UPDATE") == "1":
+                app_update.stop_after_response(exit_code=42)
+                return {"restarting":True,"in_place":True,"expected_commit":state["latest"]}
+            app_update.begin_relaunch(repository,APP_ROOT,os.getpid())
+            app_update.stop_after_response()
+        except (OSError,RuntimeError) as exc:
+            runtime_shutting_down.clear()
+            raise HTTPException(500,f"Could not open update launcher: {exc}") from exc
     return {"restarting":True,
             "message":"A separate update console will rebuild and reopen Song Harbor. Save unsaved browser edits before using this action."}
 
@@ -431,10 +440,12 @@ def moss_q4_install_status() -> dict[str, Any]:
 @app.post("/api/settings/models/q4/install")
 def moss_q4_install(body: MossQ4InstallRequest, request: Request) -> dict[str, Any]:
     require_local_origin(request)
-    try:
-        return moss_q4_installer.start(APP_ROOT, SHARED_MODEL_ROOT, body.kind, body.approved)
-    except (OSError, ValueError) as exc:
-        raise HTTPException(400, str(exc)) from exc
+    with model_lifecycle_lock:
+        _guard_model_launch()
+        try:
+            return moss_q4_installer.start(APP_ROOT, SHARED_MODEL_ROOT, body.kind, body.approved)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/settings/models/q4/install/cancel")
@@ -517,31 +528,35 @@ def moss_q4_snapshot(request: Request, audio: UploadFile = File(...),
 @app.post("/api/settings/models/q4/snapshot/analyze")
 def moss_q4_snapshot_analyze(body: MossQ4SnapshotRunRequest, request: Request) -> dict[str, Any]:
     require_local_origin(request)
-    _q4_busy_guard()
-    if not body.approved:
-        raise HTTPException(400, "ERROR: Explicit Q4 analysis approval required.")
-    try:
-        source = moss_q4_snapshots.read(APP_ROOT, body.snapshot_id)
-        result = moss_q4_experiment.start(APP_ROOT, source["audio_path"], body.prompt, True,
-                                          snapshot={k: v for k, v in source.items() if k != "audio_path"})
-        return {**result, "snapshot": {k: v for k, v in source.items() if k != "audio_path"}}
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        raise HTTPException(400, str(exc)) from exc
+    with model_lifecycle_lock:
+        _guard_model_launch()
+        _q4_busy_guard()
+        if not body.approved:
+            raise HTTPException(400, "ERROR: Explicit Q4 analysis approval required.")
+        try:
+            source = moss_q4_snapshots.read(APP_ROOT, body.snapshot_id)
+            result = moss_q4_experiment.start(APP_ROOT, source["audio_path"], body.prompt, True,
+                                              snapshot={k: v for k, v in source.items() if k != "audio_path"})
+            return {**result, "snapshot": {k: v for k, v in source.items() if k != "audio_path"}}
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/settings/models/q4/test")
 def moss_q4_test(body: MossQ4TestRequest, request: Request) -> dict[str, Any]:
     require_local_origin(request)
-    with lock:
-        busy = any(j.get("status") in ("uploading", "queued", "running")
-                   or j.get("rendering") or j.get("exporting_waveform") for j in jobs.values())
-    if (busy or moss_runtime.status().get("status") in ("ready", "starting", "connected")
-            or moss_runtime.orphan_status(APP_ROOT).get("present")):
-        raise HTTPException(409, "ERROR: Audio processing or unresolved MOSS worker is active. Q4 test not started.")
-    try:
-        return moss_q4_experiment.start(APP_ROOT, body.audio, body.prompt, body.approved)
-    except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        raise HTTPException(400, str(exc)) from exc
+    with model_lifecycle_lock:
+        _guard_model_launch()
+        with lock:
+            busy = any(j.get("status") in ("uploading", "queued", "running")
+                       or j.get("rendering") or j.get("exporting_waveform") for j in jobs.values())
+        if (busy or moss_runtime.status().get("status") in ("ready", "starting", "connected")
+                or moss_runtime.orphan_status(APP_ROOT).get("present")):
+            raise HTTPException(409, "ERROR: Audio processing or unresolved MOSS worker is active. Q4 test not started.")
+        try:
+            return moss_q4_experiment.start(APP_ROOT, body.audio, body.prompt, body.approved)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/settings/models/q4/cancel")
@@ -617,10 +632,12 @@ def wsl_install_status() -> dict[str, Any]:
 @app.post("/api/settings/models/wsl/install")
 def install_wsl_distro(body: InstallWslRequest, request: Request) -> dict[str, Any]:
     require_local_origin(request)
-    try:
-        return wsl_model_install.install(APP_ROOT, body.distro, body.destination, body.approved)
-    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
-        raise HTTPException(400, str(exc)) from exc
+    with model_lifecycle_lock:
+        _guard_model_launch()
+        try:
+            return wsl_model_install.install(APP_ROOT, body.distro, body.destination, body.approved)
+        except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 class MossSetupRequest(BaseModel):
@@ -638,11 +655,13 @@ def moss_setup_status(distro: str = "") -> dict[str, Any]:
 @app.post("/api/settings/models/setup")
 def start_moss_setup(body: MossSetupRequest, request: Request) -> dict[str, Any]:
     require_local_origin(request)
-    try:
-        return moss_setup_jobs.start(APP_ROOT, SHARED_MODEL_ROOT,
-                                     body.distro, body.operation, body.model, body.approved)
-    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
-        raise HTTPException(400, str(exc)) from exc
+    with model_lifecycle_lock:
+        _guard_model_launch()
+        try:
+            return moss_setup_jobs.start(APP_ROOT, SHARED_MODEL_ROOT,
+                                         body.distro, body.operation, body.model, body.approved)
+        except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/api/settings/models/wsl")
@@ -690,22 +709,24 @@ def probe_wsl_for_models(body: WslDistroRequest, request: Request) -> dict[str, 
 @app.post("/api/settings/models/runtime/load-wsl")
 def load_wsl_moss(body: WslModelLoadRequest, request: Request) -> dict[str, Any]:
     require_local_origin(request)
-    with lock:
-        busy = any(j.get("status") in ("uploading", "queued", "running")
-                   or j.get("rendering") or j.get("exporting_waveform") for j in jobs.values())
-    if busy:
-        raise HTTPException(409, "ERROR: Audio processing is active. Model not loaded.")
-    try:
-        trust = model_registry.trust_status(APP_ROOT, body.model_id)
-        if not (body.custom_code_approved or trust["trusted"]):
-            raise ValueError("ERROR: Approve checkpoint custom code before first load. Model not loaded.")
-        result = moss_runtime.load_wsl(APP_ROOT, SHARED_MODEL_ROOT, body.model_id,
-                                       body.distro, body.python_path, True)
-        if body.custom_code_approved:
-            model_registry.approve_trust(APP_ROOT, body.model_id)
-        return result
-    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
-        raise HTTPException(400, str(exc)) from exc
+    with model_lifecycle_lock:
+        _guard_model_launch()
+        with lock:
+            busy = any(j.get("status") in ("uploading", "queued", "running")
+                       or j.get("rendering") or j.get("exporting_waveform") for j in jobs.values())
+        if busy:
+            raise HTTPException(409, "ERROR: Audio processing is active. Model not loaded.")
+        try:
+            trust = model_registry.trust_status(APP_ROOT, body.model_id)
+            if not (body.custom_code_approved or trust["trusted"]):
+                raise ValueError("ERROR: Approve checkpoint custom code before first load. Model not loaded.")
+            result = moss_runtime.load_wsl(APP_ROOT, SHARED_MODEL_ROOT, body.model_id,
+                                           body.distro, body.python_path, True)
+            if body.custom_code_approved:
+                model_registry.approve_trust(APP_ROOT, body.model_id)
+            return result
+        except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 class AttachMossRequest(BaseModel):
@@ -715,26 +736,30 @@ class AttachMossRequest(BaseModel):
 @app.post("/api/settings/models/runtime/attach")
 def attach_moss_model(body: AttachMossRequest, request: Request) -> dict[str, Any]:
     require_local_origin(request)
-    try:
-        return moss_runtime.attach(APP_ROOT, SHARED_MODEL_ROOT, body.model_id)
-    except (ValueError, OSError) as exc:
-        raise HTTPException(400, str(exc)) from exc
+    with model_lifecycle_lock:
+        _guard_model_launch()
+        try:
+            return moss_runtime.attach(APP_ROOT, SHARED_MODEL_ROOT, body.model_id)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/settings/models/runtime/load")
 def load_moss_model(body: LoadMossRequest, request: Request) -> dict[str, Any]:
     require_local_origin(request)
-    with lock:
-        busy = any(j.get("status") in ("uploading", "queued", "running") or j.get("rendering") or j.get("exporting_waveform") for j in jobs.values())
-    if busy:
-        raise HTTPException(409, "ERROR: Song Harbor is processing audio. Finish current jobs before loading a model. Model not loaded.")
-    try:
-        return moss_runtime.load(APP_ROOT, SHARED_MODEL_ROOT, body.model_id, body.python_executable,
-                                 body.custom_code_approved)
-    except subprocess.TimeoutExpired as exc:
-        raise HTTPException(408, "ERROR: SGLang runtime preflight timed out. Model not loaded.") from exc
-    except (ValueError, OSError) as exc:
-        raise HTTPException(400, str(exc)) from exc
+    with model_lifecycle_lock:
+        _guard_model_launch()
+        with lock:
+            busy = any(j.get("status") in ("uploading", "queued", "running") or j.get("rendering") or j.get("exporting_waveform") for j in jobs.values())
+        if busy:
+            raise HTTPException(409, "ERROR: Song Harbor is processing audio. Finish current jobs before loading a model. Model not loaded.")
+        try:
+            return moss_runtime.load(APP_ROOT, SHARED_MODEL_ROOT, body.model_id, body.python_executable,
+                                     body.custom_code_approved)
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(408, "ERROR: SGLang runtime preflight timed out. Model not loaded.") from exc
+        except (ValueError, OSError) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/settings/models/runtime/unload")
@@ -3680,14 +3705,16 @@ class SeparationModelInstallRequest(BaseModel):
 def install_separation_model(ident: str, request: Request,
                              body: SeparationModelInstallRequest) -> dict[str, Any]:
     require_local_origin(request)
-    job = get_job(ident)
-    if not job or job.get("status") != "complete":
-        raise HTTPException(409, "Open a completed song first")
-    try:
-        return separation_preview.install_model(MODEL_ROOT, body.model_id,
-                                                body.acknowledged, str(SEPARATOR))
-    except (OSError, ValueError, RuntimeError) as exc:
-        raise HTTPException(409, str(exc)) from exc
+    with model_lifecycle_lock:
+        _guard_model_launch()
+        job = get_job(ident)
+        if not job or job.get("status") != "complete":
+            raise HTTPException(409, "Open a completed song first")
+        try:
+            return separation_preview.install_model(MODEL_ROOT, body.model_id,
+                                                    body.acknowledged, str(SEPARATOR))
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HTTPException(409, str(exc)) from exc
 
 
 @app.get("/api/projects/{ident}/separation/models/install/{install_id}")
@@ -3704,17 +3731,19 @@ def separation_model_install_status(ident: str, install_id: str) -> dict[str, An
 def start_separation_preview(ident: str, request: Request,
                              body: SeparationPreviewRequest) -> dict[str, Any]:
     require_local_origin(request)
-    job = get_job(ident)
-    record = projects.read_project(DATA_ROOT, ident) if job else None
-    if not record or job.get("status") != "complete":
-        raise HTTPException(409, "Complete a song before refining a stem")
-    try:
-        return separation_preview.submit(
-            DATA_ROOT, record, body.track_id, body.start_seconds,
-            body.duration_seconds, body.model_id, MODEL_ROOT,
-            dependency_tool("ffmpeg"), str(SEPARATOR), full_stem=body.full_stem)
-    except (OSError, ValueError, RuntimeError) as exc:
-        raise HTTPException(409, str(exc)) from exc
+    with model_lifecycle_lock:
+        _guard_model_launch()
+        job = get_job(ident)
+        record = projects.read_project(DATA_ROOT, ident) if job else None
+        if not record or job.get("status") != "complete":
+            raise HTTPException(409, "Complete a song before refining a stem")
+        try:
+            return separation_preview.submit(
+                DATA_ROOT, record, body.track_id, body.start_seconds,
+                body.duration_seconds, body.model_id, MODEL_ROOT,
+                dependency_tool("ffmpeg"), str(SEPARATOR), full_stem=body.full_stem)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HTTPException(409, str(exc)) from exc
 
 
 @app.get("/api/projects/{ident}/separation/previews/{candidate_id}")
@@ -4145,7 +4174,6 @@ ACE_HOME = ace_locations.discover_installation(APP_ROOT) or (APP_ROOT / "ace-not
 ace_manager = ace_service.AceServiceManager(
     ACE_HOME, log_directory=DATA_ROOT / "logs")
 ace_installer = ace_install.Installer(ACE_HOME)
-ace_lifecycle_lock = threading.RLock()
 ace_active_candidates: set[tuple[Path, str]] = set()
 app.router.add_event_handler("shutdown", ace_manager.cleanup)
 
@@ -4159,10 +4187,12 @@ def ace_model_install_status() -> dict[str, Any]:
 def ace_model_install_base(request: Request) -> dict[str, Any]:
     """Explicit opt-in. Download only official Base into ACE's own checkpoint root."""
     require_local_origin(request)
-    try:
-        return ace_installer.install()
-    except (ValueError, OSError) as exc:
-        raise HTTPException(409, str(exc)) from exc
+    with model_lifecycle_lock:
+        _guard_model_launch()
+        try:
+            return ace_installer.install()
+        except (ValueError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from exc
 
 
 @app.get("/api/ace/service")
@@ -4174,7 +4204,8 @@ def ace_service_status() -> dict[str, Any]:
 def ace_service_start(request: Request) -> dict[str, Any]:
     require_local_origin(request)
     try:
-        with ace_lifecycle_lock:
+        with model_lifecycle_lock:
+            _guard_model_launch()
             return ace_manager.start()
     except ace_service.AceServiceError as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -4188,7 +4219,8 @@ class AceModelRequest(BaseModel):
 def ace_service_initialize(body: AceModelRequest, request: Request) -> dict[str, Any]:
     require_local_origin(request)
     try:
-        with ace_lifecycle_lock:
+        with model_lifecycle_lock:
+            _guard_model_launch()
             if ace_active_candidates:
                 raise HTTPException(409, "ERROR: ACE generation active; model unchanged.")
             return ace_manager.initialize_model(body.model)
@@ -4199,7 +4231,7 @@ def ace_service_initialize(body: AceModelRequest, request: Request) -> dict[str,
 @app.post("/api/ace/service/stop")
 def ace_service_stop(request: Request) -> dict[str, Any]:
     require_local_origin(request)
-    with ace_lifecycle_lock:
+    with model_lifecycle_lock:
         if ace_active_candidates:
             raise HTTPException(409, "ERROR: ACE generation is active. Finish or cancel it before stopping ACE.")
         try:
@@ -4212,37 +4244,63 @@ def ace_service_stop(request: Request) -> dict[str, Any]:
 def release_gpu_resources(request: Request) -> dict[str, Any]:
     """Release only managed model runtimes; do not modify the project."""
     require_local_origin(request)
-    with ace_lifecycle_lock:
+    with model_lifecycle_lock:
         if runtime_status()["busy"] or ace_active_candidates or moss_q4_experiment.status(APP_ROOT)["state"] == "running":
             raise HTTPException(409, "ERROR: Processing is active. Finish current jobs before releasing GPU resources. Nothing changed.")
-        outcomes = []
-        try:
-            ace = ace_manager.status()
-            if ace.get("owned"):
-                after = ace_manager.stop()
-                if after.get("owned") or after.get("runtime", {}).get("status") == "connected":
-                    raise RuntimeError("ACE endpoint still connected; release not confirmed")
-                outcomes.append({"name": "ACE-Step", "status": "released", "message": "Managed service stopped"})
-            elif ace.get("runtime", {}).get("status") == "connected":
-                outcomes.append({"name": "ACE-Step", "status": "external", "message": "External service left running; stop it using its launcher"})
-            else:
-                outcomes.append({"name": "ACE-Step", "status": "idle", "message": "No managed service running"})
-        except Exception as exc:
-            outcomes.append({"name": "ACE-Step", "status": "error", "message": str(exc)})
-        try:
-            moss = moss_runtime.status()
-            if moss.get("external"):
-                outcomes.append({"name": "MOSS", "status": "external", "message": "External service left running; stop it using its launcher"})
-            elif moss.get("status") in ("ready", "starting", "failed"):
-                after = moss_runtime.unload()
-                if after.get("status") != "unloaded":
-                    raise RuntimeError("Model release not confirmed: " + str(after.get("error") or after.get("status")))
-                outcomes.append({"name": "MOSS", "status": "released", "message": "Managed runtime unloaded"})
-            else:
-                outcomes.append({"name": "MOSS", "status": "idle", "message": "No managed runtime loaded"})
-        except Exception as exc:
-            outcomes.append({"name": "MOSS", "status": "error", "message": str(exc)})
-        return {"outcomes": outcomes, "project_unchanged": True}
+        return _release_managed_gpu_resources()
+
+
+def _guard_model_launch() -> None:
+    if runtime_shutting_down.is_set():
+        raise HTTPException(409, "ERROR: Song Harbor is restarting or closing. No model started.")
+
+
+def _prepare_runtime_shutdown(action: str) -> None:
+    """Fail closed before any forced backend exit. Caller holds lifecycle lock."""
+    if runtime_status()["busy"] or ace_active_candidates or moss_q4_experiment.status(APP_ROOT)["state"] == "running":
+        raise HTTPException(409, f"ERROR: Processing is active. Finish current work before {action}.")
+    runtime_shutting_down.set()
+    try:
+        result = _release_managed_gpu_resources()
+        failures = [item["name"] + ": " + item["message"] for item in result["outcomes"] if item["status"] == "error"]
+        if failures:
+            raise HTTPException(409, f"ERROR: Cannot finish {action}; managed GPU cleanup not confirmed. " + "; ".join(failures) + ". Project unchanged; retry Free GPU resources.")
+    except Exception:
+        runtime_shutting_down.clear()
+        raise
+
+
+def _release_managed_gpu_resources() -> dict[str, Any]:
+    outcomes = []
+    try:
+        ace = ace_manager.status()
+        if ace.get("cleanup_pending"):
+            raise RuntimeError("Previous managed ACE shutdown not confirmed; stop the listed service and retry")
+        if ace.get("owned"):
+            after = ace_manager.stop()
+            if after.get("owned") or after.get("runtime", {}).get("status") == "connected":
+                raise RuntimeError("ACE endpoint still connected; release not confirmed")
+            outcomes.append({"name": "ACE-Step", "status": "released", "message": "Managed service stopped"})
+        elif ace.get("runtime", {}).get("status") == "connected":
+            outcomes.append({"name": "ACE-Step", "status": "external", "message": "External service left running; stop it using its launcher"})
+        else:
+            outcomes.append({"name": "ACE-Step", "status": "idle", "message": "No managed service running"})
+    except Exception as exc:
+        outcomes.append({"name": "ACE-Step", "status": "error", "message": str(exc)})
+    try:
+        moss = moss_runtime.status()
+        if moss.get("external"):
+            outcomes.append({"name": "MOSS", "status": "external", "message": "External service left running; stop it using its launcher"})
+        elif moss.get("status") in ("ready", "starting") or moss_runtime.has_managed_process():
+            after = moss_runtime.unload()
+            if after.get("status") != "unloaded":
+                raise RuntimeError("Model release not confirmed: " + str(after.get("error") or after.get("status")))
+            outcomes.append({"name": "MOSS", "status": "released", "message": "Managed runtime unloaded"})
+        else:
+            outcomes.append({"name": "MOSS", "status": "idle", "message": "No managed runtime loaded"})
+    except Exception as exc:
+        outcomes.append({"name": "MOSS", "status": "error", "message": str(exc)})
+    return {"outcomes": outcomes, "project_unchanged": True}
 
 
 # ACE accompaniment candidates are project-owned assets, not imported tracks.
@@ -4377,7 +4435,8 @@ def check_ace_candidate_isolation(ident: str, candidate_id: str,
 def prepare_ace_candidate(ident: str, body: AceCandidateRequest,
                           request: Request) -> dict[str, Any]:
     require_local_origin(request)
-    with ace_lifecycle_lock:
+    with model_lifecycle_lock:
+        _guard_model_launch()
         return _prepare_ace_candidate(ident, body)
 
 
@@ -4425,7 +4484,7 @@ def _prepare_ace_candidate(ident: str, body: AceCandidateRequest) -> dict[str, A
         try:
             _run_ace_candidate(folder, record["candidate_id"], body.bpm, body.key)
         finally:
-            with ace_lifecycle_lock:
+            with model_lifecycle_lock:
                 ace_active_candidates.discard(candidate_key)
     try:
         threading.Thread(target=run, daemon=True).start()

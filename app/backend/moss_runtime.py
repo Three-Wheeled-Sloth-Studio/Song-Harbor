@@ -412,6 +412,11 @@ def cleanup_on_exit() -> None:
 
 atexit.register(cleanup_on_exit)
 
+def has_managed_process() -> bool:
+    with LOCK:
+        return _ACTIVE["process"] is not None
+
+
 def unload() -> dict:
     with LOCK:
         process = _ACTIVE["process"]
